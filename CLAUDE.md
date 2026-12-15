@@ -42,7 +42,7 @@ pnpm install
 pnpm start        # builds the renderer, then launches Electron
 pnpm test         # node --test over src/**/*.test.ts
 pnpm build:renderer  # esbuild bundle only
-pnpm dist         # electron-builder (macOS dmg) — run on the Mac
+pnpm dist         # electron-builder (macOS zip, ad-hoc signed) — run on the Mac
 pnpm dist:linux   # electron-builder Linux .deb (version injected from ../VERSION)
 ```
 
@@ -64,9 +64,13 @@ install command. See `electron/README.md` for native-module build issues and per
   `src/telegram.ts` (`TelegramNotifier` + `TelegramPoller`), `src/prefs.ts`
   (`PreferencesStore` + `DiskPreferencesStore`).
 - `src/update.ts` — self-update decisions (`isNewer`, `offerFrom`) and the
-  `GithubUpdateFeed` adapter; the download and install live in `main.js`.
-- `../.github/workflows/release.yml` — builds the Linux `.deb` on every `v*` tag and
-  attaches it to the GitHub release.
+  `GithubUpdateFeed` adapter.
+- `updater.js` — main-process side of the self-update: download, checksum and the
+  per-platform install (Linux `.deb`, macOS `.app` swap).
+- `scripts/adhoc-sign.js` — electron-builder `afterPack` hook that ad-hoc signs the macOS
+  bundle; without it macOS treats the app as damaged and removes it.
+- `../.github/workflows/release.yml` — on every `v*` tag builds the Linux `.deb` and the
+  macOS `.zip` and attaches both to the GitHub release.
 - `constants.js` — tunables (see Constants).
 - `../VERSION` — plain-text version, read by `main.js` for the window title.
 
@@ -220,22 +224,34 @@ in sync by hand, but the `.deb` always takes `VERSION`. Bump by editing `VERSION
 ## Releases and self-update
 
 - **Release = push an annotated `vX.Y.Z` tag** on the version-bump commit. The `release`
-  workflow checks the tag against `VERSION`, runs the tests, builds the `.deb`, creates the
-  GitHub release if it does not exist yet (generated notes) and attaches the installer.
-  Nothing has to be built or uploaded by hand.
+  workflow checks the tag against `VERSION`, creates the GitHub release if it does not
+  exist yet (generated notes), then builds and attaches the Linux `.deb` (after running
+  the tests) and the macOS arm64 `.zip`. Nothing is built or uploaded by hand. Running the
+  workflow by hand (`workflow_dispatch`) builds both without publishing anything.
 - **The running app only OFFERS an update.** The renderer asks
   `api.github.com/.../releases/latest` at launch and every `UPDATE_CHECK_MS` (6h) and,
   when the published tag is newer than its own version, shows an `Update to X.Y.Z` pill
   next to the version. Nothing is downloaded or installed until the user clicks it and
   confirms.
-- **One click installs on the packaged Linux app** (`install-update` in `main.js`):
-  download the `.deb` attached to the release, check it against the asset's `sha256`
-  digest, `pkexec apt-get install` (the system asks for the password), then relaunch.
-  `main.js` refuses any download address outside this repo's release downloads.
-- **A release with no `.deb` yet is ignored by the packaged Linux app**, so the pill never
-  appears during the minutes CI is still building. On macOS and in a `pnpm start` run the
-  pill opens the release page instead of installing (`canInstall` is
-  `linux && app.isPackaged`).
+- **One click installs on a packaged app** (`install-update` in `updater.js`): download the
+  installer of this platform from the release, check it against the asset's `sha256`
+  digest, install, restart. `updater.js` refuses any address outside this repo's release
+  downloads or with another platform's suffix.
+  - Linux (`_amd64.deb`): `pkexec apt-get install` (the system asks for the password),
+    then `app.relaunch()`.
+  - macOS (`-arm64-mac.zip`): unzip, `codesign --verify` the new bundle, then a detached
+    shell script waits for the app to exit, swaps the bundle in place (keeping the old one
+    until the copy succeeds) and reopens it. A running bundle cannot replace itself.
+- **macOS builds are ad-hoc signed, not Developer ID signed.** Every build is therefore a
+  new identity for the privacy database: after each update macOS asks for Screen Recording
+  and Accessibility again. Only a paid Apple Developer certificate would keep them. A
+  download made by the app itself carries no quarantine flag, so Gatekeeper does not block
+  the updated bundle; a `.zip` downloaded with a browser does get the flag, so the first
+  manual install uses `curl` (or `xattr -dr com.apple.quarantine`).
+- **A release that does not carry this platform's installer yet is ignored**, so the pill
+  never appears during the minutes CI is still building. In a `pnpm start` run the pill
+  opens the release page instead of installing (`canInstall` is `app.isPackaged` on Linux
+  or macOS).
 - `SCREENSOUND_UPDATE_FEED` overrides the feed address (used to test the notice against a
   local server).
 

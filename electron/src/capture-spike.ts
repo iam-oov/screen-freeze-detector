@@ -1272,6 +1272,11 @@ window.spike.getVersion().then((v: string) => (verEl.textContent = v));
 
 let updateOffer: UpdateOffer | null = null;
 let updateInstallable = false;
+let updatePlatform = '';
+const UPDATE_AFTERMATH: Record<string, string> = {
+  linux: 'and the system asks for your password.',
+  darwin: 'and macOS asks for Screen Recording and Accessibility again.',
+};
 
 function showUpdate(offer: UpdateOffer | null): void {
   updateOffer = offer;
@@ -1283,10 +1288,13 @@ function showUpdate(offer: UpdateOffer | null): void {
 async function checkForUpdate(): Promise<void> {
   if (updateBtn.disabled) return;
   try {
-    const { feedUrl, canInstall } = await window.spike.getUpdateConfig();
+    const { feedUrl, canInstall, assetSuffix, platform } =
+      await window.spike.getUpdateConfig();
     const current: string = await window.spike.getVersion();
-    const offer = offerFrom(await new GithubUpdateFeed(feedUrl).latest(), current);
+    const latest = await new GithubUpdateFeed(feedUrl).latest();
+    const offer = offerFrom(latest, current, assetSuffix);
     updateInstallable = canInstall;
+    updatePlatform = platform;
     showUpdate(offer && (!canInstall || offer.assetUrl) ? offer : null);
   } catch {
     showUpdate(null);
@@ -1302,7 +1310,7 @@ updateBtn.addEventListener('click', async () => {
   }
   const question =
     `Install version ${offer.version} now? The app restarts, monitoring stops ` +
-    'and the system asks for your password.';
+    (UPDATE_AFTERMATH[updatePlatform] ?? '.');
   if (!window.confirm(question)) return;
   updateBtn.disabled = true;
   updateBtn.textContent = 'Updating…';

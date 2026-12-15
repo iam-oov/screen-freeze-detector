@@ -2,9 +2,10 @@
 // running app and which installer it offers.
 //
 // The app only ever OFFERS an update; installing is a user click, handled by
-// main.js (download, checksum, pkexec apt-get, relaunch). A release without a
-// Linux installer attached yet (CI still building it) yields an offer with no
-// assetUrl, which the packaged Linux app ignores until the .deb shows up.
+// updater.js in the main process. Each platform installs a different file, so
+// the caller names the suffix of its installer. A release that does not carry
+// that file yet (CI still building it) yields an offer with no assetUrl, which
+// a build able to install ignores until the file shows up.
 export interface ReleaseAsset {
   name: string;
   browser_download_url: string;
@@ -28,7 +29,6 @@ export interface UpdateFeed {
   latest(): Promise<LatestRelease>;
 }
 
-const DEB_SUFFIX = "_amd64.deb";
 const SHA256_PREFIX = "sha256:";
 
 export function parseVersion(text: string): number[] | null {
@@ -46,14 +46,20 @@ export function isNewer(candidate: string, current: string): boolean {
   return false;
 }
 
-export function offerFrom(release: LatestRelease, current: string): UpdateOffer | null {
+export function offerFrom(
+  release: LatestRelease,
+  current: string,
+  assetSuffix: string | null,
+): UpdateOffer | null {
   if (!isNewer(release.tag_name, current)) return null;
-  const deb = release.assets.find((asset) => asset.name.endsWith(DEB_SUFFIX));
-  const digest = deb?.digest ?? "";
+  const installer = assetSuffix
+    ? release.assets.find((asset) => asset.name.endsWith(assetSuffix))
+    : undefined;
+  const digest = installer?.digest ?? "";
   return {
     version: parseVersion(release.tag_name)!.join("."),
     pageUrl: release.html_url,
-    assetUrl: deb?.browser_download_url ?? null,
+    assetUrl: installer?.browser_download_url ?? null,
     sha256: digest.startsWith(SHA256_PREFIX) ? digest.slice(SHA256_PREFIX.length) : null,
   };
 }

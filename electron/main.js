@@ -26,8 +26,7 @@ const {
   nativeImage,
   shell,
 } = require('electron');
-const { execFile } = require('child_process');
-const { createHash } = require('crypto');
+const { registerUpdater } = require('./updater.js');
 
 // Persisted creds live in the user's XDG config dir (mirrors the Python app).
 const CONFIG_DIR = path.join(
@@ -289,61 +288,7 @@ ipcMain.handle('save-settings', (_e, data) => {
   }
 });
 
-const UPDATE_REPO = 'iam-oov/screen-freeze-detector';
-const UPDATE_FEED = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
-const UPDATE_PAGE_PREFIX = `https://github.com/${UPDATE_REPO}/releases/`;
-const UPDATE_ASSET_PREFIX = `${UPDATE_PAGE_PREFIX}download/`;
-const PKEXEC_DISMISSED = 126;
-
-async function downloadUpdate(assetUrl, sha256) {
-  if (!assetUrl.startsWith(UPDATE_ASSET_PREFIX) || !assetUrl.endsWith('.deb')) {
-    throw new Error('unexpected installer address');
-  }
-  const res = await fetch(assetUrl);
-  if (!res.ok) throw new Error(`download answered ${res.status}`);
-  const data = Buffer.from(await res.arrayBuffer());
-  if (sha256 && createHash('sha256').update(data).digest('hex') !== sha256) {
-    throw new Error('the downloaded installer does not match its checksum');
-  }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'screensound-update-'));
-  const file = path.join(dir, path.basename(new URL(assetUrl).pathname));
-  fs.writeFileSync(file, data);
-  return file;
-}
-
-function installDeb(file) {
-  return new Promise((resolve, reject) => {
-    execFile(
-      'pkexec',
-      ['env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-y', file],
-      (err, _stdout, stderr) => {
-        if (!err) return resolve();
-        if (err.code === PKEXEC_DISMISSED) return reject(new Error('cancelled'));
-        reject(new Error((stderr || err.message).trim().split('\n').pop()));
-      },
-    );
-  });
-}
-
-ipcMain.handle('get-update-config', () => ({
-  feedUrl: process.env.SCREENSOUND_UPDATE_FEED || UPDATE_FEED,
-  canInstall: process.platform === 'linux' && app.isPackaged,
-}));
-
-ipcMain.handle('open-release-page', (_e, url) => {
-  if (typeof url === 'string' && url.startsWith(UPDATE_PAGE_PREFIX)) shell.openExternal(url);
-});
-
-ipcMain.handle('install-update', async (_e, { assetUrl, sha256 }) => {
-  try {
-    await installDeb(await downloadUpdate(assetUrl, sha256));
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
-  app.relaunch();
-  app.exit(0);
-  return { ok: true };
-});
+registerUpdater({ app, ipcMain, shell });
 
 ipcMain.handle('get-version', () => {
   try {
