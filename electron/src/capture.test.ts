@@ -17,6 +17,7 @@ import {
   identifyMarker,
   highlightBounds,
   highlightHoles,
+  highlightShape,
   HIGHLIGHT_PAD,
   HIGHLIGHT_GUARD,
   type DisplayMarker,
@@ -380,4 +381,33 @@ test("highlightHoles: follows the real window when the WM moved it", () => {
   assert.deepEqual(highlightHoles(nudged, [zone]), [
     { x: 0, y: 0, width: 300 + HIGHLIGHT_GUARD, height: 168 + HIGHLIGHT_GUARD },
   ]);
+});
+
+// The compositor delivers a click to a transparent window even where nothing is
+// drawn (measured: 0 of 3 clicks reached the window below), so the highlight
+// window itself must not exist over the zone.
+test("highlightShape: the window keeps only a frame around the zone, never the zone", () => {
+  const zone: [number, number, number, number] = [100, 200, 400, 400];
+  const frame = highlightBounds(zone);
+  const covered = (x: number, y: number): boolean =>
+    highlightShape(zone).some(
+      (r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height,
+    );
+  const local = (x: number, y: number): [number, number] => [x - frame.x, y - frame.y];
+  assert.equal(covered(...local(250, 300)), false);
+  assert.equal(covered(...local(100, 200)), false);
+  assert.equal(covered(...local(399, 399)), false);
+  assert.equal(covered(...local(100 - HIGHLIGHT_GUARD, 200 - HIGHLIGHT_GUARD)), false);
+  assert.equal(covered(...local(100 - HIGHLIGHT_GUARD - 1, 300)), true);
+  assert.equal(covered(...local(400 + HIGHLIGHT_GUARD, 300)), true);
+  assert.equal(covered(...local(250, 200 - HIGHLIGHT_GUARD - 1)), true);
+  assert.equal(covered(...local(250, 400 + HIGHLIGHT_GUARD)), true);
+});
+
+test("highlightShape: the four bands tile the frame without overlapping", () => {
+  const zone: [number, number, number, number] = [100, 200, 400, 400];
+  const frame = highlightBounds(zone);
+  const area = highlightShape(zone).reduce((sum, r) => sum + r.width * r.height, 0);
+  const hole = (300 + 2 * HIGHLIGHT_GUARD) * (200 + 2 * HIGHLIGHT_GUARD);
+  assert.equal(area, frame.width * frame.height - hole);
 });

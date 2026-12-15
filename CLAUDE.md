@@ -126,6 +126,18 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
   zone's Telegram toggle fires a no-op `warmup` injection to raise that dialog while the
   user is right there clicking. It is deliberately NOT tied to Start (1.8.1–1.9.0 did that
   and put the dialog in front of the user on every single Start).
+- **On Linux the pointer is moved with an XTEST motion event, not by nut.js**
+  (`pointer.js`). nut.js moves it with `XWarpPointer`, which under XWayland only changes
+  the X server's idea of the pointer: the compositor's real pointer stays put, and the
+  focus click (XTEST, which the compositor does honour) landed wherever the user had left
+  the mouse, so the reply was typed into the wrong window. Measured: 9 clicks asked at
+  (500,600) all landed on the resting pointer; an XTEST motion puts it on the exact pixel.
+  libnut exports no XTEST motion call, so `pointer.js` sends that single event through
+  libXtst from an inline `python3` helper. The X server cannot tell where the real pointer
+  was, so on Linux the pointer is not put back after an injection (macOS still restores
+  it). While the RemoteDesktop grant is still being accepted, moves are dropped but queued
+  clicks land on the resting pointer: one more reason the warmup must spend that first
+  attempt.
 - **Defocus = focus our own window.** Dropping input focus off a zone (after a typed reply
   or the `defocus` command, and after `up`/`down`) is `mainWin.focus()` over the `focus-app`
   IPC — there is no configured dead-point. Keep the app window off the watched zones, since
@@ -170,7 +182,10 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
   2px halo that un-froze a neighbour 6px away every 3s. So the ring is drawn
   `HIGHLIGHT_GUARD` (6px) outside its zone and every watched zone GROWN by that guard is
   punched out of the canvas (`highlightHoles`, capture.ts), neighbours included. A side
-  with no room (screen edge, or a neighbour closer than twice the guard) is not drawn. One small window per zone, not a
+  with no room (screen edge, or a neighbour closer than twice the guard) is not drawn. The window itself has a hole over the zone (`win.setShape` with the four
+  bands of `highlightShape`): `setIgnoreMouseEvents` alone is not enough, the compositor
+  still delivered clicks over the zone to the transparent window (measured: 0 of 3
+  synthetic clicks reached the terminal below). One small window per zone, not a
   fullscreen one per display: a fullscreen window hides GNOME's top bar and holds back
   notifications. The ring waits `HIGHLIGHT_SETTLE_MS` after the window opens so an open
   animation cannot sweep it across the zone. Always on, no setting; cleared on Stop and

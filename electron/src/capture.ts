@@ -329,6 +329,18 @@ export function highlightBounds(bbox: Bbox): OverlayFrame {
   };
 }
 
+export function highlightShape(bbox: Bbox): OverlayFrame[] {
+  const width = bbox[2] - bbox[0] + 2 * HIGHLIGHT_PAD;
+  const height = bbox[3] - bbox[1] + 2 * HIGHLIGHT_PAD;
+  const band = HIGHLIGHT_PAD - HIGHLIGHT_GUARD;
+  return [
+    { x: 0, y: 0, width, height: band },
+    { x: 0, y: height - band, width, height: band },
+    { x: 0, y: band, width: band, height: height - 2 * band },
+    { x: width - band, y: band, width: band, height: height - 2 * band },
+  ];
+}
+
 export function highlightHoles(frame: OverlayFrame, zones: Bbox[]): OverlayFrame[] {
   return zones
     .map((b) => {

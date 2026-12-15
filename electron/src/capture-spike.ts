@@ -25,6 +25,7 @@ import {
   identifyMarker,
   releaseCaptured,
   highlightBounds,
+  highlightShape,
   type DisplayInfo,
   type DisplayMarker,
   type OverlayPart,
@@ -180,6 +181,7 @@ function syncHighlights(): void {
             name: z.config.name,
             bbox: z.config.bbox,
             bounds: highlightBounds(z.config.bbox),
+            shape: highlightShape(z.config.bbox),
           }))
       : [];
   const watched = frozen.length

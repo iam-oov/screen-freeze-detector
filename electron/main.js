@@ -12,6 +12,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { HOTKEYS } = require('./constants.js');
+const { createPointer } = require('./pointer.js');
 const {
   app,
   BrowserWindow,
@@ -462,7 +463,7 @@ function sendHighlight(entry) {
   });
 }
 
-function createHighlight(bounds) {
+function createHighlight(bounds, shape) {
   const win = new BrowserWindow({
     ...bounds,
     frame: false,
@@ -477,6 +478,7 @@ function createHighlight(bounds) {
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(true);
+  win.setShape(shape);
   const entry = { win, ready: false, state: null };
   win.loadFile(path.join(__dirname, 'highlight.html'));
   win.webContents.once('did-finish-load', () => {
@@ -503,7 +505,7 @@ ipcMain.handle('set-zone-highlights', (_e, { frozen, zones }) => {
     highlights.delete(key);
   }
   for (const [key, zone] of wanted) {
-    const entry = highlights.get(key) ?? createHighlight(zone.bounds);
+    const entry = highlights.get(key) ?? createHighlight(zone.bounds, zone.shape);
     highlights.set(key, entry);
     entry.state = { name: zone.name, bbox: zone.bbox, zones };
     sendHighlight(entry);
@@ -550,7 +552,8 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
   if (!nut) {
     return { ok: false, steps: [], error: nutError || 'nut.js not loaded' };
   }
-  const { mouse, keyboard, Point, Button, Key } = nut;
+  const { mouse, keyboard, Button, Key } = nut;
+  const pointer = createPointer(nut);
   const steps = [];
   if (warmup) {
     // Ubuntu 26.04+ gates XTEST behind a RemoteDesktop portal grant that the
@@ -582,15 +585,15 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
       };
     }
   }
-  // Injection warps the pointer to the zone (possibly on another monitor);
-  // keyboard events follow focus, not the pointer, so it's safe to put the
-  // pointer back where the user had it once the sequence ends.
+  // Injection moves the pointer to the zone (possibly on another monitor);
+  // keyboard events follow focus, not the pointer, so where the platform can
+  // tell where the pointer was, it goes back there once the sequence ends.
   let pointerBefore = null;
   try {
-    pointerBefore = await mouse.getPosition();
+    pointerBefore = await pointer.position();
     // x/y are virtual DIP coords (bboxCenter output); X11 with scaleFactor !=
     // 1 would need physical px here instead — not the case on this rig.
-    await mouse.setPosition(new Point(x, y));
+    await pointer.move(x, y);
     steps.push(`moved mouse to (${x}, ${y})`);
     await mouse.click(Button.LEFT);
     steps.push('clicked (focus stolen)');
@@ -640,7 +643,7 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
   } finally {
     if (pointerBefore) {
       try {
-        await mouse.setPosition(pointerBefore);
+        await pointer.move(pointerBefore.x, pointerBefore.y);
       } catch {}
     }
   }
