@@ -11,7 +11,7 @@
     "test": "node --test \"src/**/*.test.ts\"",
     "build:renderer": "esbuild src/capture-spike.ts src/overlay.ts src/highlight.ts --bundle --format=iife --outdir=.",
     "pack": "pnpm build:renderer && electron-builder --mac --dir",
-    "dist": "pnpm build:renderer && electron-builder --mac",
+    "dist": "pnpm build:renderer && electron-builder --mac -c.extraMetadata.version=$(cat ../VERSION)",
     "dist:linux": "pnpm build:renderer && electron-builder --linux deb -c.extraMetadata.version=$(cat ../VERSION)"
   },
   "build": {
@@ -26,17 +26,20 @@
       "!**/*.ts",
       "!.env",
       "!README.md",
-      "!assets/**/*"
+      "!assets/**/*",
+      "!scripts/**/*"
     ],
+    "afterPack": "scripts/adhoc-sign.js",
     "asarUnpack": [
       "**/*.node",
       "node_modules/@nut-tree-fork/**"
     ],
     "mac": {
-      "target": "dmg",
+      "target": "zip",
       "category": "public.app-category.utilities",
       "icon": "assets/icon.png",
-      "identity": null
+      "identity": null,
+      "artifactName": "screensound-${version}-${arch}-mac.${ext}"
     },
     "linux": {
       "target": [
