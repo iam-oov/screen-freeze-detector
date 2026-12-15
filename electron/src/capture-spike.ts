@@ -46,7 +46,9 @@ import {
   ALARM_REPEAT_MS,
   TELEGRAM_COMMANDS,
   ARROW_REPEAT_MAX,
+  UPDATE_CHECK_MS,
 } from '../constants.js';
+import { GithubUpdateFeed, offerFrom, type UpdateOffer } from './update.ts';
 import {
   DiskPreferencesStore,
   type Prefs,
@@ -73,6 +75,7 @@ const $ = (id: string): HTMLElement => {
 
 // --- static refs -----------------------------------------------------------
 const verEl = $('ver');
+const updateBtn = $('updateBtn') as HTMLButtonElement;
 const toggleBtn = $('toggleBtn') as HTMLButtonElement;
 const runBadge = $('runBadge');
 const cfg = $('cfg');
@@ -1266,6 +1269,56 @@ resetBtn.addEventListener('click', () => {
 
 // --- init ------------------------------------------------------------------
 window.spike.getVersion().then((v: string) => (verEl.textContent = v));
+
+let updateOffer: UpdateOffer | null = null;
+let updateInstallable = false;
+
+function showUpdate(offer: UpdateOffer | null): void {
+  updateOffer = offer;
+  updateBtn.hidden = !offer;
+  updateBtn.disabled = false;
+  if (offer) updateBtn.textContent = `Update to ${offer.version}`;
+}
+
+async function checkForUpdate(): Promise<void> {
+  if (updateBtn.disabled) return;
+  try {
+    const { feedUrl, canInstall } = await window.spike.getUpdateConfig();
+    const current: string = await window.spike.getVersion();
+    const offer = offerFrom(await new GithubUpdateFeed(feedUrl).latest(), current);
+    updateInstallable = canInstall;
+    showUpdate(offer && (!canInstall || offer.assetUrl) ? offer : null);
+  } catch {
+    showUpdate(null);
+  }
+}
+
+updateBtn.addEventListener('click', async () => {
+  const offer = updateOffer;
+  if (!offer) return;
+  if (!updateInstallable || !offer.assetUrl) {
+    void window.spike.openReleasePage(offer.pageUrl);
+    return;
+  }
+  const question =
+    `Install version ${offer.version} now? The app restarts, monitoring stops ` +
+    'and the system asks for your password.';
+  if (!window.confirm(question)) return;
+  updateBtn.disabled = true;
+  updateBtn.textContent = 'Updating…';
+  footStatus.textContent = `Downloading version ${offer.version}…`;
+  const result = await window.spike.installUpdate({
+    assetUrl: offer.assetUrl,
+    sha256: offer.sha256,
+  });
+  if (result.ok) return;
+  showUpdate(offer);
+  footStatus.textContent =
+    result.error === 'cancelled' ? 'Update cancelled.' : `Update failed: ${result.error}`;
+});
+
+void checkForUpdate();
+setInterval(() => void checkForUpdate(), UPDATE_CHECK_MS);
 window.spike
   .getTelegramConfig()
   .then(({ token, chatId }: { token: string; chatId: string }) => {

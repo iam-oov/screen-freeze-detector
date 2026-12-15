@@ -63,6 +63,10 @@ install command. See `electron/README.md` for native-module build issues and per
 - `src/capture.ts` (`ScreenCapturer`), `src/sound.ts` (`WebAudioSound`),
   `src/telegram.ts` (`TelegramNotifier` + `TelegramPoller`), `src/prefs.ts`
   (`PreferencesStore` + `DiskPreferencesStore`).
+- `src/update.ts` — self-update decisions (`isNewer`, `offerFrom`) and the
+  `GithubUpdateFeed` adapter; the download and install live in `main.js`.
+- `../.github/workflows/release.yml` — builds the Linux `.deb` on every `v*` tag and
+  attaches it to the GitHub release.
 - `constants.js` — tunables (see Constants).
 - `../VERSION` — plain-text version, read by `main.js` for the window title.
 
@@ -212,6 +216,28 @@ or without a leading `/`. The zone-prefixed action commands (`z2 ctrlc`, `z2 up 
 injects it (`electron-builder -c.extraMetadata.version=$(cat ../VERSION)`, in the
 `dist:linux` script). `electron/package.json` has its own `version` field — keep it roughly
 in sync by hand, but the `.deb` always takes `VERSION`. Bump by editing `VERSION`.
+
+## Releases and self-update
+
+- **Release = push an annotated `vX.Y.Z` tag** on the version-bump commit. The `release`
+  workflow checks the tag against `VERSION`, runs the tests, builds the `.deb`, creates the
+  GitHub release if it does not exist yet (generated notes) and attaches the installer.
+  Nothing has to be built or uploaded by hand.
+- **The running app only OFFERS an update.** The renderer asks
+  `api.github.com/.../releases/latest` at launch and every `UPDATE_CHECK_MS` (6h) and,
+  when the published tag is newer than its own version, shows an `Update to X.Y.Z` pill
+  next to the version. Nothing is downloaded or installed until the user clicks it and
+  confirms.
+- **One click installs on the packaged Linux app** (`install-update` in `main.js`):
+  download the `.deb` attached to the release, check it against the asset's `sha256`
+  digest, `pkexec apt-get install` (the system asks for the password), then relaunch.
+  `main.js` refuses any download address outside this repo's release downloads.
+- **A release with no `.deb` yet is ignored by the packaged Linux app**, so the pill never
+  appears during the minutes CI is still building. On macOS and in a `pnpm start` run the
+  pill opens the release page instead of installing (`canInstall` is
+  `linux && app.isPackaged`).
+- `SCREENSOUND_UPDATE_FEED` overrides the feed address (used to test the notice against a
+  local server).
 
 ## Style
 
