@@ -16,11 +16,19 @@ import {
   ScreenCapturer,
   captureDisplay,
   bboxCenter,
+  bboxTouchesDisplay,
   unionBounds,
   isDisplayCovered,
   looksLikeWholeDesktop,
   twoDisplayDirection,
+  mergeOverlayParts,
+  identifyMarker,
+  releaseCaptured,
+  highlightBounds,
   type DisplayInfo,
+  type DisplayMarker,
+  type OverlayPart,
+  type Rgb,
 } from './capture.ts';
 import { WebAudioSound } from './sound.ts';
 import {
@@ -104,8 +112,6 @@ const SVG_SOUND_OFF =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg>';
 const SVG_TRASH =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>';
-const SVG_ENTER =
-  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 10 4 15l5 5"/><path d="M4 15h11a5 5 0 0 0 5-5V4"/></svg>';
 const SVG_TG =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>';
 const SVG_CAPTURE =
@@ -161,6 +167,28 @@ function updateAlarm(): void {
     );
   }
 }
+let lastHighlights = '';
+function syncHighlights(): void {
+  const frozen =
+    running && !overlayBusy
+      ? zones
+          .filter((z) => z.config.enabled && z.state.isFrozen && !z.state.captureFailed)
+          .map((z) => ({
+            name: z.config.name,
+            bbox: z.config.bbox,
+            bounds: highlightBounds(z.config.bbox),
+          }))
+      : [];
+  const watched = frozen.length
+    ? zones.filter((z) => z.config.enabled).map((z) => z.config.bbox)
+    : [];
+  const payload = { frozen, zones: watched };
+  const signature = JSON.stringify(payload);
+  if (signature === lastHighlights) return;
+  lastHighlights = signature;
+  void window.spike.setZoneHighlights(payload);
+}
+
 let capturer: ScreenCapturer | null = null;
 let monitor: FreezeMonitor | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -315,7 +343,6 @@ function collectPrefs(): Prefs {
       bbox: z.config.bbox,
       enabled: z.config.enabled,
       soundEnabled: z.config.soundEnabled,
-      injectEnabled: z.config.injectEnabled,
       telegramEnabled: z.config.telegramEnabled,
       photoBbox: z.config.photoBbox,
     })),
@@ -336,35 +363,63 @@ function applyPrefs(p: Prefs): void {
 }
 
 // --- capture ---------------------------------------------------------------
-function toClamped(d: Uint8ClampedArray | number[]): Uint8ClampedArray {
-  return d instanceof Uint8ClampedArray ? d : new Uint8ClampedArray(d);
-}
+const MARKER_PROBE = 64;
+const MARKER_POLL_MS = 100;
+const MARKER_TIMEOUT_MS = 3000;
+const EXTRA_PICKS = 2;
 
-function frameToDataURL(frame: PixelFrame): string {
-  const c = document.createElement('canvas');
-  c.width = frame.width;
-  c.height = frame.height;
-  c.getContext('2d')!.putImageData(
-    new ImageData(toClamped(frame.data), frame.width, frame.height),
+function sampleVideoCenter(video: HTMLVideoElement): Rgb[] {
+  const canvas = document.createElement('canvas');
+  canvas.width = MARKER_PROBE;
+  canvas.height = MARKER_PROBE;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(
+    video,
+    (video.videoWidth - MARKER_PROBE) / 2,
+    (video.videoHeight - MARKER_PROBE) / 2,
+    MARKER_PROBE,
+    MARKER_PROBE,
     0,
     0,
+    MARKER_PROBE,
+    MARKER_PROBE,
   );
-  return c.toDataURL('image/png');
+  const data = ctx.getImageData(0, 0, MARKER_PROBE, MARKER_PROBE).data;
+  const at = (x: number, y: number): Rgb => {
+    const i = (y * MARKER_PROBE + x) * 4;
+    return [data[i], data[i + 1], data[i + 2]];
+  };
+  const near = 12;
+  const far = MARKER_PROBE - near;
+  const mid = MARKER_PROBE / 2;
+  return [at(mid, mid), at(near, near), at(far, near), at(near, far), at(far, far)];
 }
 
-// "Screen 1 of 2: pick the LEFT monitor (1920x1080 at x=0)" — labels are empty
-// strings on Linux/Wayland, so the prompt leans on position + resolution
-// instead, with a directional hint (derived from bounds, not array order —
-// vertically stacked monitors share an x) only when there are exactly two.
-function displayPrompt(d: DisplayInfo, index: number, displays: DisplayInfo[]): string {
-  const total = displays.length;
-  const where =
-    total === 2
-      ? (twoDisplayDirection(d, displays[index === 0 ? 1 : 0]) ?? `#${index + 1}`).toUpperCase()
-      : `#${index + 1}`;
+async function identifyDisplay(
+  video: HTMLVideoElement,
+  displays: DisplayInfo[],
+): Promise<DisplayInfo | null> {
+  const markers: DisplayMarker[] = await window.spike.showDisplayMarkers();
+  try {
+    const deadline = performance.now() + MARKER_TIMEOUT_MS;
+    while (performance.now() < deadline) {
+      const id = identifyMarker(sampleVideoCenter(video), markers);
+      if (id != null) return displays.find((d) => d.id === id) ?? null;
+      await new Promise((r) => setTimeout(r, MARKER_POLL_MS));
+    }
+    return null;
+  } finally {
+    await window.spike.hideDisplayMarkers();
+  }
+}
+
+function unidentifiedPrompt(d: DisplayInfo, all: DisplayInfo[]): string {
+  const other = all.length === 2 ? all.find((x) => x.id !== d.id) : undefined;
+  const where = other ? twoDisplayDirection(d, other) : null;
+  const name = where ? `the ${where} monitor` : 'the monitor';
   return (
-    `Screen ${index + 1} of ${total}: in the system dialog, pick the ${where} monitor ` +
-    `(${d.width}x${d.height} at ${d.x},${d.y}).`
+    `Could not detect which monitor was shared. Was it ${name} ` +
+    `(${d.width}x${d.height} at ${d.x},${d.y})?`
   );
 }
 
@@ -374,27 +429,36 @@ function displayPrompt(d: DisplayInfo, index: number, displays: DisplayInfo[]): 
 // clobbering main.js's pendingCaptureDisplayId.
 let ensureCaptureInFlight: Promise<ScreenCapturer> | null = null;
 
-// Acquires one live stream per missing display, in left-to-right order — the
-// only stream->display mapping Wayland allows. Interactive callers (Select
-// zones, capture zone, Show, Start/F10) may prompt with a window.confirm and
-// request new streams; non-interactive callers (Telegram-driven actions) only
-// ever use whatever is already live, so an unattended desktop never pops a
-// dialog. Cancelling a confirm OR the portal dialog itself stops acquisition
-// early and leaves the already-captured displays working (zones on the rest
-// show "—", never a false "Frozen").
-async function ensureCapture(interactive = true): Promise<ScreenCapturer> {
+// Acquires one live stream per missing display. The portal never says which
+// monitor a stream shows, so after each pick the app flashes a coloured marker
+// window on every display and reads it back from the stream (identifyDisplay):
+// the user shares monitors in any order and is never asked which is which.
+// Interactive callers (Start/F10, Screens) request new streams;
+// non-interactive callers (Telegram-driven actions) only ever use whatever is
+// already live, so an unattended desktop never pops a dialog. Start passes the
+// active zones' bboxes as `needed`, so monitoring only acquires the displays
+// those zones touch. Cancelling the portal dialog stops acquisition early and
+// leaves the already-captured displays working (zones on the rest show "—",
+// never a false "Frozen").
+async function ensureCapture(
+  interactive = true,
+  needed?: Bbox[],
+): Promise<ScreenCapturer> {
   if (!capturer) capturer = new ScreenCapturer();
   if (!interactive) return capturer;
   if (ensureCaptureInFlight) return ensureCaptureInFlight;
-  ensureCaptureInFlight = acquireMissingDisplays().finally(() => {
+  ensureCaptureInFlight = acquireMissingDisplays(needed).finally(() => {
     ensureCaptureInFlight = null;
   });
   return ensureCaptureInFlight;
 }
 
-async function acquireMissingDisplays(): Promise<ScreenCapturer> {
+async function acquireMissingDisplays(needed?: Bbox[]): Promise<ScreenCapturer> {
   const cap = capturer!;
-  const { displays, needsPicker } = await window.spike.getDisplays();
+  const { displays, needsPicker } = (await window.spike.getDisplays()) as {
+    displays: DisplayInfo[];
+    needsPicker: boolean;
+  };
   const liveGeoms = () =>
     cap.screens.map((s) => ({
       display: s.display,
@@ -402,33 +466,47 @@ async function acquireMissingDisplays(): Promise<ScreenCapturer> {
       videoHeight: s.video.videoHeight,
     }));
   const union = unionBounds(displays);
-  for (const d of displays as DisplayInfo[]) {
-    // Re-checked every iteration, not just up front: registering a
-    // whole-desktop stream mid-loop can cover a display that was still
-    // missing a moment ago.
-    if (isDisplayCovered(d, liveGeoms())) continue;
-    const index = displays.findIndex((x: DisplayInfo) => x.id === d.id);
-    if (needsPicker && displays.length > 1) {
-      if (!window.confirm(displayPrompt(d, index, displays))) break;
+  const missing = (): DisplayInfo[] =>
+    displays.filter(
+      (d) =>
+        !isDisplayCovered(d, liveGeoms()) &&
+        (!needed || needed.some((b) => bboxTouchesDisplay(b, d))),
+    );
+  const mustIdentify = needsPicker && displays.length > 1;
+  let picksLeft = missing().length + EXTRA_PICKS;
+  let hint = '';
+  while (missing().length > 0 && picksLeft-- > 0) {
+    const expected = missing()[0];
+    if (mustIdentify) {
+      footStatus.textContent =
+        hint + `Share a monitor in the system dialog (${missing().length} left, any order).`;
     }
     let captured;
     try {
-      captured = await captureDisplay(d);
+      captured = await captureDisplay(expected);
     } catch {
-      break; // portal dialog cancelled (e.g. NotAllowedError) — stop here
-    }
-    const vw = captured.video.videoWidth;
-    const vh = captured.video.videoHeight;
-    if (displays.length > 1 && looksLikeWholeDesktop(vw, vh, union)) {
-      // Some platform handed back the whole desktop for a single pick (e.g.
-      // a Wayland "Entire screen" source) — register it as the union and
-      // stop asking for the rest.
-      cap.stopAll();
-      cap.attach({ display: { ...d, ...union }, video: captured.video });
       break;
     }
-    cap.attach(captured);
+    const { videoWidth, videoHeight } = captured.video;
+    if (displays.length > 1 && looksLikeWholeDesktop(videoWidth, videoHeight, union)) {
+      cap.stopAll();
+      cap.attach({ display: { ...expected, ...union }, video: captured.video });
+      break;
+    }
+    let actual: DisplayInfo | null = expected;
+    if (mustIdentify) {
+      actual = await identifyDisplay(captured.video, displays);
+      if (!actual && window.confirm(unidentifiedPrompt(expected, displays))) actual = expected;
+    }
+    if (!actual || isDisplayCovered(actual, liveGeoms())) {
+      releaseCaptured(captured);
+      hint = actual ? 'That monitor is already shared. ' : '';
+      continue;
+    }
+    hint = '';
+    cap.attach({ display: actual, video: captured.video });
   }
+  if (mustIdentify) refreshCounts();
   if (cap.frameWidth === 0) await new Promise((r) => setTimeout(r, 200));
   return cap;
 }
@@ -463,7 +541,7 @@ function mountZone(config: ZoneConfig): void {
     '<span class="zstate"><span class="pill pill-ok">OK</span></span>' +
     '<span class="zprog c-center">—</span>' +
     '<span class="zactive"><label class="switch sm"><input type="checkbox" class="activeChk" /><span class="slider"></span></label></span>' +
-    `<span class="zactions"><button class="ic snd" title="Sound">${SVG_SOUND}</button><button class="ic ent" title="Press Enter on freeze">${SVG_ENTER}</button><button class="ic tg" title="Send to Telegram on freeze">${SVG_TG}</button><button class="ic cap" title="Set Telegram capture area" style="display:none">${SVG_CAPTURE}</button><button class="ic del" title="Remove">${SVG_TRASH}</button></span>`;
+    `<span class="zactions"><button class="ic snd" title="Sound">${SVG_SOUND}</button><button class="ic tg" title="Send to Telegram on freeze">${SVG_TG}</button><button class="ic cap" title="Set Telegram capture area" style="display:none">${SVG_CAPTURE}</button><button class="ic del" title="Remove">${SVG_TRASH}</button></span>`;
 
   const q = <T extends Element>(sel: string): T => row.querySelector(sel) as T;
   const zone: Zone = {
@@ -483,18 +561,7 @@ function mountZone(config: ZoneConfig): void {
     config.enabled = activeChk.checked;
     row.style.opacity = config.enabled ? '1' : '0.5';
     refreshCounts();
-    scheduleSave();
-  });
-  const ent = q<HTMLButtonElement>('.ent');
-  const paintEnter = (): void => {
-    ent.style.opacity = config.injectEnabled ? '1' : '0.4';
-    ent.style.color = config.injectEnabled ? 'var(--accent)' : '';
-  };
-  paintEnter();
-  ent.addEventListener('click', () => {
-    config.injectEnabled = !config.injectEnabled;
-    paintEnter();
-    if (config.injectEnabled) injectAlreadyFrozen(zone);
+    syncHighlights();
     scheduleSave();
   });
   const snd = q<HTMLButtonElement>('.snd');
@@ -525,7 +592,14 @@ function mountZone(config: ZoneConfig): void {
   tg.addEventListener('click', () => {
     config.telegramEnabled = !config.telegramEnabled;
     paintTg();
-    if (config.telegramEnabled) notifyAlreadyFrozen(zone);
+    if (config.telegramEnabled) {
+      notifyAlreadyFrozen(zone);
+      // Opting a zone into Telegram is opting into remote injection (typed
+      // replies, enter, ctrl+c, arrows). Ask the OS for synthetic-input
+      // permission here, with the user at the machine, instead of on the
+      // first remote command when they are not — see doInjection.
+      void armInjection();
+    }
     scheduleSave();
   });
   cap.addEventListener('click', () =>
@@ -563,7 +637,6 @@ function restoreZone(zp: ZonePrefs): void {
       zp.name,
       zp.enabled,
       zp.soundEnabled,
-      zp.injectEnabled,
       zp.telegramEnabled,
       zp.photoBbox,
     ),
@@ -576,6 +649,7 @@ function removeZone(zone: Zone): void {
   if (i >= 0) zones.splice(i, 1);
   refreshEmpty();
   refreshCounts();
+  syncHighlights();
   scheduleSave();
 }
 
@@ -600,22 +674,32 @@ function zoneScreenPoint(bbox: Bbox): { x: number; y: number } | null {
   return bboxCenter(bbox);
 }
 
-function injectInto(bbox: Bbox, text: string): Promise<unknown> {
+// armed is null when the app could not tell (its window wasn't focused for the
+// self-check), false only when synthetic input demonstrably reached nothing.
+type InjectionResult = {
+  ok: boolean;
+  armed?: boolean | null;
+  error?: string;
+};
+
+const noCapture: InjectionResult = { ok: false, error: 'no live capture' };
+
+function injectInto(bbox: Bbox, text: string): Promise<InjectionResult> {
   const p = zoneScreenPoint(bbox);
-  if (!p) return Promise.resolve();
+  if (!p) return Promise.resolve(noCapture);
   return window.spike.runInjection({ x: p.x, y: p.y, text });
 }
 
-function interruptZone(bbox: Bbox): Promise<unknown> {
+function interruptZone(bbox: Bbox): Promise<InjectionResult> {
   const p = zoneScreenPoint(bbox);
-  if (!p) return Promise.resolve();
+  if (!p) return Promise.resolve(noCapture);
   return window.spike.runInjection({ x: p.x, y: p.y, ctrlC: true });
 }
 
 // Click the zone's center to give the window under it input focus (no Enter).
-function focusZone(bbox: Bbox): Promise<unknown> {
+function focusZone(bbox: Bbox): Promise<InjectionResult> {
   const p = zoneScreenPoint(bbox);
-  if (!p) return Promise.resolve();
+  if (!p) return Promise.resolve(noCapture);
   return window.spike.runInjection({ x: p.x, y: p.y, clickOnly: true });
 }
 
@@ -623,13 +707,35 @@ function sendArrow(
   bbox: Bbox,
   key: 'up' | 'down',
   count: number,
-): Promise<unknown> {
+): Promise<InjectionResult> {
   const p = zoneScreenPoint(bbox);
-  if (!p) return Promise.resolve();
+  if (!p) return Promise.resolve(noCapture);
   // Drop focus off the zone afterward (like a typed reply) so it can re-freeze.
   return window.spike
     .runInjection({ x: p.x, y: p.y, arrowKey: key, arrowCount: count })
-    .then(() => window.spike.focusApp());
+    .then((r: InjectionResult) => {
+      void window.spike.focusApp();
+      return r;
+    });
+}
+
+// The OS can take an injection and deliver it nowhere (see doInjection), so
+// never report a bare success: say which of the three things happened.
+function reportInjection(r: InjectionResult, label: string): void {
+  const msg = !r.ok
+    ? `✗ ${label} — ${r.error ?? 'injection failed'}`
+    : r.armed === false
+      ? `⚠ ${label} — blocked: allow "Remote Interaction" on this machine first`
+      : `✓ ${label}`;
+  tgEl.textContent = msg;
+  tgNote(msg);
+}
+
+async function armInjection(): Promise<void> {
+  const r: InjectionResult = await window.spike.runInjection({ warmup: true });
+  if (r && r.armed === false)
+    footStatus.textContent =
+      'Remote control blocked — accept the system "Remote Desktop" dialog so Telegram can type into zones.';
 }
 
 // Run a zone-prefixed Telegram command: resolve the zone, ensure capture, do the
@@ -637,7 +743,7 @@ function sendArrow(
 async function runZoneAction(
   code: string,
   name: string,
-  action: (bbox: Bbox) => Promise<unknown>,
+  action: (bbox: Bbox) => Promise<InjectionResult>,
 ): Promise<void> {
   const z = zoneByName(code);
   if (!z) {
@@ -654,17 +760,8 @@ async function runZoneAction(
     tgNote('No capture yet — try again');
     return;
   }
-  await action(z.config.bbox);
-  const label = `${name} → ${z.config.name}`;
-  tgEl.textContent = label;
-  tgNote(`✓ ${label}`);
+  reportInjection(await action(z.config.bbox), `${name} → ${z.config.name}`);
 }
-
-const injector = {
-  inject(bbox?: Bbox): void {
-    if (bbox) void injectInto(bbox, '');
-  },
-};
 
 let tgQueue: Promise<unknown> = Promise.resolve();
 function tgEnqueue(fn: () => Promise<unknown>): void {
@@ -718,11 +815,6 @@ function notifyAlreadyFrozen(z: Zone): void {
   sendFrozenTelegram(z);
 }
 
-function injectAlreadyFrozen(z: Zone): void {
-  if (z.config.injectEnabled && z.state.isFrozen)
-    injector.inject(z.config.bbox);
-}
-
 function paintZone(z: Zone): void {
   const s = z.state;
   if (s.captureFailed) {
@@ -754,6 +846,7 @@ function tick(): void {
   );
   for (const z of zones) paintZone(z);
   updateAlarm();
+  syncHighlights();
   lastCheck.textContent = new Date().toLocaleTimeString();
   refreshCounts();
 }
@@ -772,13 +865,15 @@ function setRunning(on: boolean): void {
 async function startMonitoring(): Promise<void> {
   if (timer || activeCount() === 0) return;
   try {
-    const cap = await ensureCapture();
+    const cap = await ensureCapture(
+      true,
+      zones.filter((z) => z.config.enabled).map((z) => z.config.bbox),
+    );
     if (!monitor)
       monitor = new FreezeMonitor(
         cap,
         new RMSComparator(),
         silentMonitorSound,
-        injector,
         notifier,
       );
     zones.forEach((z) => z.state.reset());
@@ -798,6 +893,7 @@ function stopMonitoring(): void {
   }
   stopAlarm();
   setRunning(false);
+  syncHighlights();
 }
 
 toggleBtn.addEventListener('click', () =>
@@ -813,40 +909,23 @@ window.spike.onHotkey((which: string) => {
 // --- overlay-driven zone selection ----------------------------------------
 let overlayBusy = false; // guards against stacking overlays (e.g. rapid clicks)
 
-async function withScreenshot<T>(
-  use: (shot: {
-    dataURL: string;
-    frameX: number;
-    frameY: number;
-    frameW: number;
-    frameH: number;
-  }) => Promise<T>,
-): Promise<T | null> {
-  if (overlayBusy) return null;
+async function withOverlay(use: () => Promise<void>): Promise<void> {
+  if (overlayBusy) return;
   overlayBusy = true;
+  syncHighlights();
   try {
-    const cap = await ensureCapture();
-    if (cap.frameWidth === 0) throw new Error('no live capture yet');
     await window.spike.setWindowVisible(false);
-    await new Promise((r) => setTimeout(r, 200));
-    const b = cap.bounds;
-    const frame = cap.grabRegion([b.x, b.y, b.x + b.width, b.y + b.height]);
-    const shot = {
-      dataURL: frameToDataURL(frame),
-      frameX: b.x,
-      frameY: b.y,
-      frameW: b.width,
-      frameH: b.height,
-    };
-    return await use(shot);
-  } catch (e) {
-    footStatus.textContent =
-      'Capture failed: ' + (e instanceof Error ? e.message : String(e));
-    return null;
+    await use();
   } finally {
     await window.spike.setWindowVisible(true);
     overlayBusy = false;
+    syncHighlights();
   }
+}
+
+async function editOverlay(params: object): Promise<OverlayPart | null> {
+  const res = await window.spike.openOverlay(params);
+  return res ? mergeOverlayParts(res.parts) : null;
 }
 
 function bboxEq(a: Bbox, b: Bbox): boolean {
@@ -863,42 +942,32 @@ function updateZoneBbox(z: Zone, bbox: Bbox): void {
 }
 
 function selectZones(): void {
-  void withScreenshot(async (shot) => {
-    const res = await window.spike.openOverlay({
+  void withOverlay(async () => {
+    const res = await editOverlay({
       mode: 'select',
-      dataURL: shot.dataURL,
-      frameX: shot.frameX,
-      frameY: shot.frameY,
-      frameW: shot.frameW,
-      frameH: shot.frameH,
       zones: zones.map((z) => z.config.bbox),
       names: zones.map((z) => z.config.name),
     });
     if (!res) return;
-    if (Array.isArray(res.existing)) {
-      res.existing.forEach((b: Bbox, i: number) => {
-        const z = zones[i];
-        if (z && !bboxEq(z.config.bbox, b)) updateZoneBbox(z, b);
-      });
+    for (const [i, b] of res.moved) {
+      const z = zones[i];
+      if (z && !bboxEq(z.config.bbox, b)) updateZoneBbox(z, b);
     }
-    if (Array.isArray(res.added)) for (const b of res.added) addZone(b);
+    const doomed = res.removed.map((i) => zones[i]).filter(Boolean);
+    for (const z of doomed) removeZone(z);
+    for (const b of res.added) addZone(b);
   });
 }
 
 function openCaptureZone(z: Zone, onSet: () => void): void {
-  void withScreenshot(async (shot) => {
-    const res = await window.spike.openOverlay({
+  void withOverlay(async () => {
+    const res = await editOverlay({
       mode: 'capture',
-      dataURL: shot.dataURL,
-      frameX: shot.frameX,
-      frameY: shot.frameY,
-      frameW: shot.frameW,
-      frameH: shot.frameH,
       detection: z.config.bbox,
       current: z.config.photoBbox,
     });
-    if (res && Array.isArray(res.bbox)) {
-      z.config.photoBbox = res.bbox;
+    if (res?.capture) {
+      z.config.photoBbox = res.capture;
       onSet();
     }
   });
@@ -907,14 +976,9 @@ function openCaptureZone(z: Zone, onSet: () => void): void {
 selectBtn.addEventListener('click', selectZones);
 
 showBtn.addEventListener('click', () => {
-  void withScreenshot(async (shot) => {
+  void withOverlay(async () => {
     await window.spike.openOverlay({
       mode: 'show',
-      dataURL: shot.dataURL,
-      frameX: shot.frameX,
-      frameY: shot.frameY,
-      frameW: shot.frameW,
-      frameH: shot.frameH,
       zones: zones.map((z) => z.config.bbox),
       names: zones.map((z) => z.config.name),
       captures: zones.map((z) => z.config.photoBbox),
@@ -1112,14 +1176,11 @@ async function handleReply(text: string): Promise<void> {
   }
   const tag = targetZone ? ` → ${targetZone.config.name}` : '';
   if (TELEGRAM_COMMANDS[message.trim().toLowerCase()] === 'enter') {
-    await injectInto(target, '');
-    tgEl.textContent = `Enter${tag}`;
-    tgNote(`✓ Enter${tag}`);
+    reportInjection(await injectInto(target, ''), `Enter${tag}`);
   } else {
-    await injectInto(target, message);
+    const result = await injectInto(target, message);
     void window.spike.focusApp();
-    tgEl.textContent = `Typed${tag}: ${JSON.stringify(message)}`;
-    tgNote(`✓ Typed${tag}: ${message}`);
+    reportInjection(result, `Typed${tag}: ${message}`);
   }
 }
 
@@ -1222,6 +1283,10 @@ setRunning(false);
 void prefsStore.load().then((saved) => {
   if (saved) applyPrefs(saved);
   prefsLoaded = true; // only now do user changes start persisting
+  // A zone restored with Telegram already on never runs the toggle handler,
+  // so arm here too: otherwise the first remote command of the launch is the
+  // one that spends the OS permission prompt, and is lost.
+  if (zones.some((z) => z.config.telegramEnabled)) void armInjection();
 });
 window.addEventListener(
   'error',

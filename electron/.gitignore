@@ -3,3 +3,4 @@ dist/
 out/
 *-spike.js
 overlay.js
+highlight.js

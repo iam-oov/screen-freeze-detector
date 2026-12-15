@@ -1,15 +1,15 @@
 {
   "name": "screensound-electron",
-  "version": "1.8.0",
+  "version": "1.9.3",
   "private": true,
   "description": "screensound (Electron): monitors screen zones and reacts when they freeze — sound alert, synthetic Enter via nut.js, and a Telegram remote.",
   "homepage": "https://github.com/iam-oov/screen-freeze-detector",
   "author": "osvaldo hinojosa <osvaldo@tiriel.ai>",
   "main": "main.js",
   "scripts": {
-    "start": "pnpm build:renderer && electron . --no-sandbox",
+    "start": "pnpm build:renderer && electron . --no-sandbox --ozone-platform=x11",
     "test": "node --test \"src/**/*.test.ts\"",
-    "build:renderer": "esbuild src/capture-spike.ts src/overlay.ts --bundle --format=iife --outdir=.",
+    "build:renderer": "esbuild src/capture-spike.ts src/overlay.ts src/highlight.ts --bundle --format=iife --outdir=.",
     "pack": "pnpm build:renderer && electron-builder --mac --dir",
     "dist": "pnpm build:renderer && electron-builder --mac",
     "dist:linux": "pnpm build:renderer && electron-builder --linux deb -c.extraMetadata.version=$(cat ../VERSION)"
@@ -47,7 +47,8 @@
       "maintainer": "osvaldo hinojosa <osvaldo@tiriel.ai>",
       "executableName": "screensound",
       "executableArgs": [
-        "--no-sandbox"
+        "--no-sandbox",
+        "--ozone-platform=x11"
       ]
     }
   },

@@ -7,13 +7,10 @@
       * { box-sizing: border-box; margin: 0; padding: 0; }
       html, body {
         width: 100%; height: 100%; overflow: hidden;
-        background: #000; cursor: crosshair;
+        background: transparent; cursor: crosshair; user-select: none;
         font-family: system-ui, -apple-system, sans-serif;
       }
-      #shot {
-        position: absolute; inset: 0; width: 100vw; height: 100vh;
-        display: block; user-select: none; -webkit-user-drag: none;
-      }
+      body { background: rgba(8, 8, 12, 0.22); }
       #bar {
         position: fixed; top: 0; left: 0; right: 0; z-index: 10;
         padding: 11px 16px; text-align: center;
@@ -38,6 +35,15 @@
       .rect.ref .tag { background: #f5365c; color: #fff; }
       .rect.cap { border-color: #2da8ff; background: rgba(45, 168, 255, 0.14); }
       .rect.cap .tag { background: #2da8ff; color: #0a0a0e; }
+      .del {
+        position: absolute; top: -24px; right: 0; width: 22px; height: 22px;
+        display: grid; place-items: center; padding: 0;
+        border: 0; border-radius: 4px; background: #f5365c; color: #fff;
+        cursor: pointer; pointer-events: auto;
+      }
+      .del:hover { background: #d81e45; }
+      .del svg { pointer-events: none; }
+      .rect.near-top .del { top: 4px; right: 4px; }
       .handle {
         position: absolute; width: 10px; height: 10px;
         background: #39ff14; border: 1px solid #0a0a0e; border-radius: 2px;
@@ -54,7 +60,6 @@
     </style>
   </head>
   <body>
-    <img id="shot" alt="" />
     <div id="bar"></div>
     <script src="overlay.js"></script>
   </body>

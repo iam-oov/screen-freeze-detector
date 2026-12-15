@@ -1,31 +1,29 @@
-// Fullscreen overlay renderer for zone selection / capture-area / show.
+// Overlay renderer for zone selection / capture-area / show.
 //
-// The win-win: the overlay shows the captured screenshot at FULL screen size
-// (max interactive precision) and maps geometry with cssRectToBbox/bboxToCss using
-// the image's natural-vs-displayed dimensions — no DPI API, no devicePixelRatio
-// guessing. The screenshot comes from the SAME getDisplayMedia frame the monitor
-// samples, so the resulting bbox is in the exact pixel space grabRegion reads.
+// main.js opens ONE transparent overlay window per display, so rectangles are
+// drawn straight over the live desktop: no screenshot, no screen-capture
+// permission. Each overlay is told its own frame (the window's content bounds in
+// virtual-desktop DIP), edits only the rectangles whose centre falls inside it,
+// and reports its part to main.js after every change; the main window merges
+// the parts of every display on confirm.
 //
 // Every rectangle (newly drawn OR pre-existing) is editable: drag a handle to
 // resize, drag the body to move, drag empty space to draw a new one. ONE pointer
 // pipeline drives all rect modes (select + capture); modes differ only in data.
-import { cssRectToBbox, type Bbox } from "./capture.ts";
+import { cssRectToBbox, frameOwnsBbox, type Bbox, type OverlayPart } from "./capture.ts";
 
 const $ = (id: string): HTMLElement => {
   const el = document.getElementById(id);
   if (!el) throw new Error(`missing #${id}`);
   return el;
 };
-const shot = $("shot") as HTMLImageElement;
 const bar = $("bar");
 
 type CssRect = { left: number; top: number; width: number; height: number };
 type Tag = number | "new" | "capture"; // existing-zone index | newly drawn | the capture rect
-// dirty: has the user touched this rect (draw/move/resize)? Untouched
-// pre-existing rects return their ORIGINAL bbox verbatim on confirm, instead
-// of round-tripping through toBbox — which clamps into the LIVE frame and
-// would silently destroy a zone sitting on a display that isn't captured
-// right now (portal pick cancelled, monitor asleep, etc).
+// dirty: has the user touched this rect (draw/move/resize)? Only dirty
+// pre-existing rects are reported, so an untouched zone keeps its ORIGINAL
+// bbox verbatim instead of round-tripping through toBbox.
 type EditRect = { el: HTMLElement; tag: Tag; css: CssRect; dirty: boolean };
 
 let mode = "select";
@@ -33,15 +31,19 @@ let frameX = 0;
 let frameY = 0;
 let frameW = 0;
 let frameH = 0;
-let existingCount = 0; // number of pre-existing zones loaded (select mode)
 let zoneNames: string[] = []; // real codes of pre-existing zones (by index)
-let originalZones: Bbox[] = []; // as loaded, before any edit — the C1 fallback
-let originalCapture: Bbox | null = null; // ditto, for capture mode's single rect
+let originalCapture: Bbox | null = null;
+let skipCodes = 0;
+let peerRemoved: number[] = [];
+const removed: number[] = [];
 const edits: EditRect[] = []; // editable rects (with resize handles)
 
 const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+const NEAR_TOP_PX = 28;
+const TRASH_SVG =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
 const INSTR: Record<string, string> = {
-  select: "Drag to draw · drag a handle to resize, the body to move · Right-click: undo new · <b>Enter</b>: confirm · <b>Esc</b>: cancel",
+  select: "Drag to draw · drag a handle to resize, the body to move · trash icon: delete · Right-click: undo new · <b>Enter</b>: confirm · <b>Esc</b>: cancel",
   capture: "Drag the Telegram capture area · resize with handles · <b>Enter</b>: confirm · <b>Esc</b>: cancel",
   show: "Showing watched zones · click or <b>Esc</b> to close",
 };
@@ -49,9 +51,8 @@ const INSTR: Record<string, string> = {
 window.spike.onOverlayInit(
   (data: {
     mode: string;
-    dataURL: string;
-    frameX?: number;
-    frameY?: number;
+    frameX: number;
+    frameY: number;
     frameW: number;
     frameH: number;
     zones?: Bbox[];
@@ -61,37 +62,66 @@ window.spike.onOverlayInit(
     current?: Bbox | null;
   }) => {
     mode = data.mode;
-    frameX = data.frameX ?? 0;
-    frameY = data.frameY ?? 0;
+    frameX = data.frameX;
+    frameY = data.frameY;
     frameW = data.frameW;
     frameH = data.frameH;
     zoneNames = data.names ?? [];
-    shot.src = data.dataURL;
     bar.innerHTML = INSTR[mode] ?? INSTR.select;
     if (mode === "select" && Array.isArray(data.zones)) {
-      existingCount = data.zones.length;
-      originalZones = data.zones;
-      data.zones.forEach((b, i) => edits.push(makeRect(bboxToCss(b), i)));
+      data.zones.forEach((b, i) => {
+        if (owns(b)) edits.push(makeRect(bboxToCss(b), i));
+      });
       renumber();
     } else if (mode === "capture") {
-      originalCapture = data.current ?? null;
-      if (data.detection) drawStatic(bboxToCss(data.detection), "detection", "ref");
-      if (data.current) edits.push(makeRect(bboxToCss(data.current), "capture"));
-    } else if (mode === "show" && Array.isArray(data.zones)) {
-      data.zones.forEach((b, i) => drawStatic(bboxToCss(b), nameAt(i), ""));
-      if (Array.isArray(data.captures)) {
-        data.captures.forEach((b, i) => {
-          if (b) drawStatic(bboxToCss(b), `${nameAt(i)} cap`, "cap");
-        });
+      if (data.detection && owns(data.detection)) {
+        drawStatic(bboxToCss(data.detection), "detection", "ref");
       }
+      if (data.current && owns(data.current)) {
+        originalCapture = data.current;
+        edits.push(makeRect(bboxToCss(data.current), "capture"));
+      }
+    } else if (mode === "show" && Array.isArray(data.zones)) {
+      data.zones.forEach((b, i) => {
+        if (owns(b)) drawStatic(bboxToCss(b), nameAt(i), "");
+      });
+      (data.captures ?? []).forEach((b, i) => {
+        if (b && owns(b)) drawStatic(bboxToCss(b), `${nameAt(i)} cap`, "cap");
+      });
     }
+    report();
   },
 );
 
-// Displayed size of the screenshot (img fills the viewport; screenshot aspect ==
-// screen aspect, so no distortion). Falls back to the window before img layout.
+window.spike.onOverlayPeer((msg: { skip?: number; removed?: number[]; release?: boolean }) => {
+  if (typeof msg.skip === "number") {
+    skipCodes = msg.skip;
+    peerRemoved = msg.removed ?? [];
+    renumber();
+  }
+  if (msg.release) {
+    clearEdits();
+    report();
+  }
+});
+
+function owns(b: Bbox): boolean {
+  return frameOwnsBbox({ x: frameX, y: frameY, width: frameW, height: frameH }, b);
+}
+
 function disp(): { w: number; h: number } {
-  return { w: shot.clientWidth || window.innerWidth, h: shot.clientHeight || window.innerHeight };
+  return { w: window.innerWidth, h: window.innerHeight };
+}
+
+function report(): void {
+  const moved = edits
+    .filter((r) => typeof r.tag === "number" && r.dirty)
+    .map((r): [number, Bbox] => [r.tag as number, toBbox(r.css)]);
+  const added = edits.filter((r) => r.tag === "new").map((r) => toBbox(r.css));
+  const cap = edits.find((r) => r.tag === "capture");
+  const capture = cap ? (cap.dirty ? toBbox(cap.css) : originalCapture) : null;
+  const part: OverlayPart = { moved, removed, added, capture };
+  window.spike.overlayState(part);
 }
 
 function bboxToCss(b: Bbox): CssRect {
@@ -134,6 +164,13 @@ function makeRect(c: CssRect, tag: Tag): EditRect {
   const tagEl = document.createElement("span");
   tagEl.className = "tag";
   el.appendChild(tagEl);
+  if (mode === "select") {
+    const del = document.createElement("button");
+    del.className = "del";
+    del.title = "Delete zone";
+    del.innerHTML = TRASH_SVG;
+    el.appendChild(del);
+  }
   document.body.appendChild(el);
   const r: EditRect = { el, tag, css: c, dirty: false };
   layout(r);
@@ -145,6 +182,7 @@ function layout(r: EditRect): void {
   r.el.style.top = `${r.css.top}px`;
   r.el.style.width = `${r.css.width}px`;
   r.el.style.height = `${r.css.height}px`;
+  r.el.classList.toggle("near-top", r.css.top < NEAR_TOP_PX);
 }
 
 function nameAt(i: number): string {
@@ -155,7 +193,8 @@ function nameAt(i: number): string {
 // `z<n>`, consumed in draw order — matching how addZone assigns on confirm.
 function renumber(): void {
   if (mode !== "select") return;
-  const used = new Set(zoneNames);
+  const gone = new Set([...removed, ...peerRemoved]);
+  const used = new Set(zoneNames.filter((_, i) => !gone.has(i)));
   let next = 1;
   const freeCode = (): string => {
     while (used.has(`z${next}`)) next++;
@@ -163,10 +202,20 @@ function renumber(): void {
     used.add(code);
     return code;
   };
+  for (let i = 0; i < skipCodes; i++) freeCode();
   edits.forEach((r) => {
     const t = r.el.querySelector(".tag");
     if (t) t.textContent = typeof r.tag === "number" ? nameAt(r.tag) : freeCode();
   });
+}
+
+function deleteRect(idx: number): void {
+  const r = edits[idx];
+  if (typeof r.tag === "number") removed.push(r.tag);
+  r.el.remove();
+  edits.splice(idx, 1);
+  renumber();
+  report();
 }
 
 function clearEdits(): void {
@@ -224,6 +273,12 @@ document.addEventListener("pointerdown", (e) => {
   const p = pt(e as PointerEvent);
   if (mode !== "select" && mode !== "capture") return;
   const tgt = e.target as HTMLElement;
+  const delBtn = tgt.closest(".del");
+  if (delBtn) {
+    const idx = edits.findIndex((r) => r.el === delBtn.parentElement);
+    if (idx >= 0) deleteRect(idx);
+    return;
+  }
   if (tgt.classList.contains("handle")) {
     const idx = edits.findIndex((r) => r.el === tgt.parentElement);
     if (idx >= 0) {
@@ -241,7 +296,10 @@ document.addEventListener("pointerdown", (e) => {
     }
   }
   // Empty space: draw a new rect. Capture mode keeps a single rect, so replace it.
-  if (mode === "capture") clearEdits();
+  if (mode === "capture") {
+    clearEdits();
+    window.spike.overlayClaim();
+  }
   edits.push(makeRect({ left: p.x, top: p.y, width: 0, height: 0 }, mode === "capture" ? "capture" : "new"));
   edits[edits.length - 1].dirty = true; // freshly drawn — no original to fall back to
   renumber();
@@ -280,6 +338,7 @@ document.addEventListener("pointerup", () => {
   }
   action = "none";
   activeIdx = -1;
+  report();
 });
 
 document.addEventListener("contextmenu", (e) => {
@@ -290,6 +349,7 @@ document.addEventListener("contextmenu", (e) => {
       edits[i].el.remove();
       edits.splice(i, 1);
       renumber();
+      report();
       break; // only undo NEW rects, never the pre-existing zones
     }
   }
@@ -297,26 +357,13 @@ document.addEventListener("contextmenu", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    window.spike.overlayDone(null);
+    window.spike.overlayDone(false);
   } else if (e.key === "Enter") {
-    if (mode === "select") {
-      const existing: Bbox[] = [];
-      for (let i = 0; i < existingCount; i++) {
-        const r = edits.find((x) => x.tag === i);
-        if (r) existing[i] = r.dirty ? toBbox(r.css) : originalZones[i];
-      }
-      const added = edits.filter((x) => x.tag === "new").map((x) => toBbox(x.css));
-      window.spike.overlayDone({ existing, added });
-    } else if (mode === "capture") {
-      const r = edits.find((x) => x.tag === "capture");
-      const bbox = r ? (r.dirty ? toBbox(r.css) : originalCapture) : null;
-      window.spike.overlayDone(bbox ? { bbox } : null);
-    } else {
-      window.spike.overlayDone(null);
-    }
+    report();
+    window.spike.overlayDone(mode !== "show");
   }
 });
 
 document.addEventListener("click", () => {
-  if (mode === "show") window.spike.overlayDone(null);
+  if (mode === "show") window.spike.overlayDone(false);
 });

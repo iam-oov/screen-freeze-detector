@@ -15,13 +15,17 @@ contextBridge.exposeInMainWorld("spike", {
   getVersion: () => ipcRenderer.invoke("get-version"),
   getDisplays: () => ipcRenderer.invoke("get-displays"),
   nextCaptureDisplay: (id) => ipcRenderer.invoke("next-capture-display", id),
-  // Opens the fullscreen overlay; resolves with the result:
-  //   select  -> { zones: Bbox[] } | null
-  //   show    -> null
+  showDisplayMarkers: () => ipcRenderer.invoke("show-display-markers"),
+  hideDisplayMarkers: () => ipcRenderer.invoke("hide-display-markers"),
+  setZoneHighlights: (payload) => ipcRenderer.invoke("set-zone-highlights", payload),
   openOverlay: (params) => ipcRenderer.invoke("open-overlay", params),
   setWindowVisible: (visible) => ipcRenderer.invoke("set-window-visible", visible),
 
   // --- overlay window ------------------------------------------------------
   onOverlayInit: (callback) => ipcRenderer.on("overlay-init", (_e, data) => callback(data)),
-  overlayDone: (result) => ipcRenderer.send("overlay-done", result),
+  onHighlightInit: (callback) => ipcRenderer.on("highlight-init", (_e, data) => callback(data)),
+  onOverlayPeer: (callback) => ipcRenderer.on("overlay-peer", (_e, msg) => callback(msg)),
+  overlayState: (part) => ipcRenderer.send("overlay-state", part),
+  overlayClaim: () => ipcRenderer.send("overlay-claim"),
+  overlayDone: (confirmed) => ipcRenderer.send("overlay-done", confirmed),
 });

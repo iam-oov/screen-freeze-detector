@@ -5,7 +5,6 @@ export interface ZonePrefs {
   bbox: Bbox;
   enabled: boolean;
   soundEnabled: boolean;
-  injectEnabled: boolean;
   telegramEnabled: boolean;
   photoBbox: Bbox | null;
 }

@@ -7,8 +7,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Screen Freeze Detector (screensound) — an **Electron** desktop app (macOS + Linux) that
 monitors screen zones and reacts when they freeze (consecutive captures are nearly
 identical). Target use case: detecting paused/buffering videos. Beyond an audible alert it
-can auto-press Enter on the frozen zone and act as a Telegram remote control: it sends a
-zone image to your phone and types your text reply back into the zone. An earlier
+acts as a Telegram remote control: it sends a zone image to your phone and types your text
+reply back into the zone. Auto-press-Enter-on-freeze existed but was removed in 1.9.0:
+Ubuntu 26.04 gates synthetic input behind a session-scoped portal permission, so an
+unattended edge-triggered injection can never be trusted to deliver (see git history). An earlier
 Python/tkinter version was removed once the Electron port reached parity (see git history).
 
 The app lives entirely in `electron/`.
@@ -18,7 +20,7 @@ The app lives entirely in `electron/`.
 - Electron 43, TypeScript, `pnpm` (Electron 43+ required on Linux: Electron 31's
   Chromium hit a fatal glibc 2.43 assertion when capturing certain monitors through the
   Wayland portal)
-- **esbuild** bundles the renderer (`src/capture-spike.ts`, `src/overlay.ts`) to IIFE
+- **esbuild** bundles the renderer (`src/capture-spike.ts`, `src/overlay.ts`, `src/highlight.ts`) to IIFE
   `.js` next to the HTML. There is **no `tsc`**: types are stripped, never type-checked —
   type errors do NOT fail the build (or the tests).
 - `@nut-tree-fork/nut-js` for OS-level synthetic input (click-to-focus, then type+Enter,
@@ -54,8 +56,9 @@ install command. See `electron/README.md` for native-module build issues and per
 - `preload.js` — `contextBridge` exposing the `window.spike` API to the renderer.
 - `capture.html` + `capture-spike.js` (bundled from `src/capture-spike.ts`) — the app
   window. `capture-spike.ts` is the renderer **and the composition root**.
-- `overlay.html` + `src/overlay.ts` — the fullscreen overlay for zone selection / capture
-  area / show. A generic resizable-rectangle editor (one pointer pipeline).
+- `overlay.html` + `src/overlay.ts` — the transparent overlay for zone selection / capture
+  area / show, one window per display. A generic resizable-rectangle editor (one pointer
+  pipeline).
 - `src/domain.ts` — pure domain (see Architecture).
 - `src/capture.ts` (`ScreenCapturer`), `src/sound.ts` (`WebAudioSound`),
   `src/telegram.ts` (`TelegramNotifier` + `TelegramPoller`), `src/prefs.ts`
@@ -101,17 +104,24 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
   `capture.html`). `src/capture.ts` is the `ScreenCapturer`, not the renderer.
 - **No `tsc` gate** — esbuild strips types; `node --test` type-strips too. Type errors
   won't fail anything, so rely on runtime checks and the tests.
-- **Freeze actions are edge-triggered.** `FreezeMonitor` fires Enter injection and the
-  Telegram notify only on the not-frozen → frozen transition. The audible alarm is
-  **decoupled**: a renderer timer (`updateAlarm`) beeps every `ALARM_REPEAT_MS` while any
-  zone is frozen, independent of the capture interval (the monitor gets a no-op sound).
-  Because actions are edge-triggered, enabling a toggle on an *already-frozen* zone would
-  do nothing, so the app catches up once: `notifyAlreadyFrozen` / `injectAlreadyFrozen`.
+- **Freeze actions are edge-triggered.** `FreezeMonitor` fires the Telegram notify only on
+  the not-frozen → frozen transition. The audible alarm is **decoupled**: a renderer timer
+  (`updateAlarm`) beeps every `ALARM_REPEAT_MS` while any zone is frozen, independent of
+  the capture interval (the monitor gets a no-op sound). Because actions are
+  edge-triggered, enabling a toggle on an *already-frozen* zone would do nothing, so the
+  app catches up once: `notifyAlreadyFrozen`.
 - **nut.js injection** (in `main.js`, over `run-injection`) always clicks the zone center
   first to focus it, then does one of: paste text (via clipboard, so accented/Unicode
   survives) + Enter; Ctrl+C; Arrow Up/Down ×N; or click-only (just take focus). A 120ms
   settle after the focus click keeps the first key from being dropped; injections are
   serialized. Needs macOS Accessibility / Linux X11; the packaged Linux app runs `--no-sandbox`.
+  On Ubuntu 26.04+ XWayland routes XTEST through the RemoteDesktop portal, so the first
+  injection pops a "Remote Desktop — Allow Remote Interaction" dialog and every event
+  before it is accepted is dropped silently. The grant lasts one app launch, and the
+  injections that need it arrive over Telegram with nobody at the machine, so enabling a
+  zone's Telegram toggle fires a no-op `warmup` injection to raise that dialog while the
+  user is right there clicking. It is deliberately NOT tied to Start (1.8.1–1.9.0 did that
+  and put the dialog in front of the user on every single Start).
 - **Defocus = focus our own window.** Dropping input focus off a zone (after a typed reply
   or the `defocus` command, and after `up`/`down`) is `mainWin.focus()` over the `focus-app`
   IPC — there is no configured dead-point. Keep the app window off the watched zones, since
@@ -119,23 +129,66 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
 - **Telegram uses long-polling**, tracks an `offset`, and skips the backlog on start.
 - **macOS permissions**: Screen Recording (for `getDisplayMedia`) and Accessibility (for
   nut.js). The first capture/injection prompts for them.
-- **One portal pick per monitor per app session.** The `xdg-desktop-portal` (Wayland/GNOME)
-  grants exactly one monitor per `getDisplayMedia()` call and never reports which one —
-  `ensureCapture` acquires one stream per display in left-to-right order, prompting with a
-  `window.confirm` (position + resolution, never `label` — it's an empty string on this
-  rig) only when `get-displays`' `needsPicker` says the portal didn't disclose which source
-  matches which display. Cancelling a prompt degrades gracefully: already-captured displays
-  keep working, zones on the rest read `—` (never a false "Frozen"); the `Screens` button
-  (capture.html) drops every live stream and re-acquires as the escape hatch for a
-  wrong-order pick.
+- **The app forces XWayland on Linux** (`--ozone-platform=x11`, in the `start` script and
+  in electron-builder's `linux.executableArgs`). As a Wayland client every
+  `getDisplayMedia()` goes through `xdg-desktop-portal`, which prompts on every launch and
+  grants one arbitrary monitor per call, and global shortcuts never arrive. X11 keeps the
+  F10 hotkey, window placement and nut.js working. The flag must be on the real command
+  line: appending it via `app.commandLine.appendSwitch` in `main.js` is too late and
+  crashes the GPU process (`exit_code=139`). It does NOT avoid the capture prompt any more:
+  in August 2026 one X11 call returned the whole virtual desktop with no prompt, but as of
+  December 2026 (GNOME 50, xdg-desktop-portal 1.21) `getDisplayMedia` and
+  `desktopCapturer.getSources` go through the portal's "Share Screen" dialog even under
+  X11, one 1920x1080 stream per monitor. Two bypasses were tested and discarded:
+  `--disable-features=WebRTCPipeWireCapturer` still opens the dialog, and a pure X11
+  environment (`XDG_SESSION_TYPE=x11`, no `WAYLAND_DISPLAY`) gives real per-display
+  sources with no dialog but 100% black frames.
+- **One portal pick per monitor per app session, in any order.** The `xdg-desktop-portal`
+  (Wayland/GNOME) grants exactly one monitor per `getDisplayMedia()` call and never reports
+  which one. When `get-displays`' `needsPicker` is true and there is more than one display,
+  `acquireMissingDisplays` identifies each stream itself: after a pick, `main.js` shows a
+  96px coloured marker window at the centre of every display (`show-display-markers`), the
+  renderer samples the centre of the new stream and `identifyMarker` (capture.ts) maps the
+  colour back to a display id. The user is never asked which monitor is which; a monitor
+  picked twice is released and asked again (`EXTRA_PICKS` spare attempts), and a
+  `window.confirm` only appears if the marker cannot be read within `MARKER_TIMEOUT_MS`.
+  Start only acquires the displays its active zones touch. Cancelling the portal dialog
+  degrades gracefully: already-captured displays keep working, zones on the rest read `—`
+  (never a false "Frozen"); the `Screens` button (capture.html) drops every live stream and
+  re-acquires.
+- **A frozen zone blinks on screen, from OUTSIDE the zone.** While monitoring runs, every
+  enabled frozen zone gets a small transparent, click-through window (`highlight.html` +
+  `src/highlight.ts`, one per zone, opened by `set-zone-highlights` in `main.js`) that
+  draws a blinking ring and the zone code around it. The capture stream sees that window,
+  so a single highlight pixel inside a watched zone would change its frames and un-freeze
+  it (an endless Frozen/OK flap). Staying outside the bbox is NOT enough: the video
+  pipeline smears a saturated edge about 2px sideways (chroma subsampling), measured as a
+  2px halo that un-froze a neighbour 6px away every 3s. So the ring is drawn
+  `HIGHLIGHT_GUARD` (6px) outside its zone and every watched zone GROWN by that guard is
+  punched out of the canvas (`highlightHoles`, capture.ts), neighbours included. A side
+  with no room (screen edge, or a neighbour closer than twice the guard) is not drawn. One small window per zone, not a
+  fullscreen one per display: a fullscreen window hides GNOME's top bar and holds back
+  notifications. The ring waits `HIGHLIGHT_SETTLE_MS` after the window opens so an open
+  animation cannot sweep it across the zone. Always on, no setting; cleared on Stop and
+  while a selection overlay is open. A Telegram `ss` photo of a frozen zone shows the ring
+  when the zone's capture area is larger than the zone.
 - **DIP vs physical px.** `ScreenCapturer` scales each display's video pixels to its DIP
   bounds (`videoWidth / bounds.width`), so HiDPI just works from the live stream — except
   nut.js injection, which assumes `scaleFactor === 1` (true on this rig); an X11 setup with
   OS-level scaling would need physical-px conversion in `doInjection` (see the comment
   above `mouse.setPosition` in `main.js`).
-- **The overlay window spans whatever frame it's given** (`frameX/frameY/frameW/frameH` in
-  the `open-overlay` params, falling back to the primary display's bounds) — on this rig
-  that's the full 2-monitor virtual desktop under XWayland, not just one screen.
+- **One transparent overlay window per display, no screenshot.** Zones are drawn straight
+  over the live desktop, so Select zones / Show zones / the Telegram capture area need no
+  screen capture and raise no portal dialog. mutter clamps a single window to one monitor
+  (a 3840x1080 window ends up 1920x1080), so `openOverlay` (main.js) opens one window per
+  display. On Linux each is `fullscreen: true`: a plain display-sized transparent window is
+  shrunk to the work area (1919x1048 here), leaving the top bar uncovered. Each overlay is
+  sent its real content bounds as its frame, edits only the rectangles whose centre is
+  inside it (`frameOwnsBbox`), clamps drawing to its own monitor, and reports its part over
+  `overlay-state`; the renderer merges the parts (`mergeOverlayParts`). A zone on a display
+  that is not connected is not shown and keeps its bbox untouched.
+  In select mode every rectangle carries a trash button: it deletes a freshly drawn zone or
+  an existing one (reported as `removed` indices), all still undone by Esc.
 - **Pre-existing `settings.json` zones migrate coordinate-space-only, no schema change.**
   Zones selected on the primary/leftmost monitor keep identical bboxes; zones selected via
   the old single-monitor portal pick on a secondary display are off by that display's

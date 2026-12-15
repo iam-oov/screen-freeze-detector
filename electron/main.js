@@ -115,57 +115,108 @@ function createWindow() {
   createTray(mainWin);
   // Closing the window quits the app (window-all-closed -> app.quit()). The tray
   // can still hide/show the window while it's open.
+  mainWin.on('closed', () => {
+    clearHighlights();
+    hideDisplayMarkers();
+  });
 }
 
-// Fullscreen overlay for zone selection / show / defocus-point. The renderer
-// hands us a screenshot (a dataURL from the SAME getDisplayMedia frame it samples
-// during monitoring, so the bbox coordinate space matches). Resolves with the
-// overlay's result, or null if cancelled/closed.
+const OVERLAY_SETTLE_MS = 150;
+
+function createOverlayWindow(bounds) {
+  const linux = process.platform === 'linux';
+  const overlay = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    fullscreen: linux,
+    resizable: linux,
+    movable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  overlay.setAlwaysOnTop(true, 'screen-saver');
+  if (process.platform === 'darwin' && screen.getAllDisplays().length === 1) {
+    overlay.setSimpleFullScreen(true);
+  }
+  return overlay;
+}
+
 function openOverlay(params) {
   return new Promise((resolve) => {
-    const { frameX, frameY, frameW, frameH } = params;
-    const hasFrame = [frameX, frameY, frameW, frameH].every(
-      (v) => typeof v === 'number',
-    );
-    const { x, y, width, height } = hasFrame
-      ? { x: frameX, y: frameY, width: frameW, height: frameH }
-      : screen.getPrimaryDisplay().bounds;
-    const overlay = new BrowserWindow({
-      x,
-      y,
-      width,
-      height,
-      frame: false,
-      backgroundColor: '#000000',
-      alwaysOnTop: true,
-      resizable: false,
-      movable: false,
-      hasShadow: false,
-      skipTaskbar: true,
-      webPreferences: { preload: path.join(__dirname, 'preload.js') },
-    });
-    overlay.setAlwaysOnTop(true, 'screen-saver');
-    // Full-desktop overlays already span every monitor as one window; the
-    // macOS Spaces fullscreen animation only makes sense for a single display.
-    if (process.platform === 'darwin' && screen.getAllDisplays().length === 1) {
-      overlay.setSimpleFullScreen(true);
-    }
-    overlay.loadFile(path.join(__dirname, 'overlay.html'));
-    overlay.webContents.once('did-finish-load', () => {
-      overlay.webContents.send('overlay-init', params);
-    });
+    const displays = screen
+      .getAllDisplays()
+      .slice()
+      .sort((a, b) => a.bounds.x - b.bounds.x);
+    const overlays = displays.map((d) => createOverlayWindow(d.bounds));
+    const parts = new Map();
+    const alive = () => overlays.filter((o) => !o.isDestroyed());
+    const senderOf = (e) => alive().find((o) => o.webContents === e.sender);
+
+    const sendPeers = () => {
+      const removed = [...parts.values()].flatMap((p) => p.removed);
+      let skip = 0;
+      for (const o of overlays) {
+        if (!o.isDestroyed()) o.webContents.send('overlay-peer', { skip, removed });
+        skip += parts.get(o)?.added.length ?? 0;
+      }
+    };
+    const onState = (e, part) => {
+      const o = senderOf(e);
+      if (!o) return;
+      parts.set(o, part);
+      sendPeers();
+    };
+    const onClaim = (e) => {
+      for (const o of alive()) {
+        if (o.webContents !== e.sender) o.webContents.send('overlay-peer', { release: true });
+      }
+    };
 
     let settled = false;
-    const onDone = (_e, result) => {
+    const finish = (result) => {
+      if (settled) return;
       settled = true;
-      resolve(result);
-      if (!overlay.isDestroyed()) overlay.close();
-    };
-    ipcMain.once('overlay-done', onDone);
-    overlay.on('closed', () => {
+      ipcMain.removeListener('overlay-state', onState);
+      ipcMain.removeListener('overlay-claim', onClaim);
       ipcMain.removeListener('overlay-done', onDone);
-      if (!settled) resolve(null);
-    });
+      resolve(result);
+      for (const o of alive()) o.close();
+    };
+    const onDone = (e, confirmed) => {
+      if (!senderOf(e)) return;
+      finish(
+        confirmed
+          ? { parts: overlays.map((o) => parts.get(o)).filter(Boolean) }
+          : null,
+      );
+    };
+    ipcMain.on('overlay-state', onState);
+    ipcMain.on('overlay-claim', onClaim);
+    ipcMain.on('overlay-done', onDone);
+
+    for (const o of overlays) {
+      o.loadFile(path.join(__dirname, 'overlay.html'));
+      o.webContents.once('did-finish-load', () => {
+        setTimeout(() => {
+          if (o.isDestroyed()) return;
+          const b = o.getContentBounds();
+          o.webContents.send('overlay-init', {
+            ...params,
+            frameX: b.x,
+            frameY: b.y,
+            frameW: b.width,
+            frameH: b.height,
+          });
+        }, OVERLAY_SETTLE_MS);
+      });
+      o.on('closed', () => finish(null));
+    }
+    const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const focused = overlays[displays.findIndex((d) => d.id === cursorDisplay.id)];
+    (focused ?? overlays[0]).focus();
   });
 }
 
@@ -285,6 +336,121 @@ ipcMain.handle('next-capture-display', (_e, id) => {
   pendingCaptureDisplayId = id;
 });
 
+const MARKER_SIZE = 96;
+const MARKER_COLORS = [
+  [255, 0, 255],
+  [0, 255, 255],
+  [255, 255, 0],
+  [0, 255, 0],
+  [0, 0, 255],
+  [255, 0, 0],
+];
+let markerWindows = [];
+
+function hideDisplayMarkers() {
+  for (const w of markerWindows) if (!w.isDestroyed()) w.destroy();
+  markerWindows = [];
+}
+
+function createMarkerWindow(bounds, rgb) {
+  const css = `rgb(${rgb.join(',')})`;
+  const marker = new BrowserWindow({
+    x: Math.round(bounds.x + (bounds.width - MARKER_SIZE) / 2),
+    y: Math.round(bounds.y + (bounds.height - MARKER_SIZE) / 2),
+    width: MARKER_SIZE,
+    height: MARKER_SIZE,
+    frame: false,
+    alwaysOnTop: true,
+    focusable: false,
+    resizable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    backgroundColor: css,
+  });
+  marker.setAlwaysOnTop(true, 'screen-saver');
+  const page = `<body style="margin:0;background:${css}"></body>`;
+  return { marker, loaded: marker.loadURL('data:text/html,' + encodeURIComponent(page)) };
+}
+
+ipcMain.handle('show-display-markers', async () => {
+  hideDisplayMarkers();
+  const displays = screen
+    .getAllDisplays()
+    .slice()
+    .sort((a, b) => a.bounds.x - b.bounds.x)
+    .slice(0, MARKER_COLORS.length);
+  const created = displays.map((d, i) => createMarkerWindow(d.bounds, MARKER_COLORS[i]));
+  markerWindows = created.map((c) => c.marker);
+  await Promise.all(created.map((c) => c.loaded));
+  return displays.map((d, i) => ({ id: d.id, rgb: MARKER_COLORS[i] }));
+});
+
+ipcMain.handle('hide-display-markers', hideDisplayMarkers);
+
+const HIGHLIGHT_SETTLE_MS = 400;
+const highlights = new Map();
+
+function highlightKey(zone) {
+  return `${zone.name}:${zone.bbox.join(',')}`;
+}
+
+function sendHighlight(entry) {
+  if (!entry.ready || entry.win.isDestroyed()) return;
+  const b = entry.win.getContentBounds();
+  entry.win.webContents.send('highlight-init', {
+    ...entry.state,
+    frame: { x: b.x, y: b.y, width: b.width, height: b.height },
+  });
+}
+
+function createHighlight(bounds) {
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    focusable: false,
+    resizable: false,
+    movable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setIgnoreMouseEvents(true);
+  const entry = { win, ready: false, state: null };
+  win.loadFile(path.join(__dirname, 'highlight.html'));
+  win.webContents.once('did-finish-load', () => {
+    setTimeout(() => {
+      entry.ready = true;
+      sendHighlight(entry);
+    }, HIGHLIGHT_SETTLE_MS);
+  });
+  return entry;
+}
+
+function clearHighlights() {
+  for (const entry of highlights.values()) {
+    if (!entry.win.isDestroyed()) entry.win.destroy();
+  }
+  highlights.clear();
+}
+
+ipcMain.handle('set-zone-highlights', (_e, { frozen, zones }) => {
+  const wanted = new Map(frozen.map((zone) => [highlightKey(zone), zone]));
+  for (const [key, entry] of highlights) {
+    if (wanted.has(key)) continue;
+    if (!entry.win.isDestroyed()) entry.win.destroy();
+    highlights.delete(key);
+  }
+  for (const [key, zone] of wanted) {
+    const entry = highlights.get(key) ?? createHighlight(zone.bounds);
+    highlights.set(key, entry);
+    entry.state = { name: zone.name, bbox: zone.bbox, zones };
+    sendHighlight(entry);
+  }
+});
+
 ipcMain.handle('set-window-visible', (_e, visible) => {
   if (!mainWin) return;
   if (visible) {
@@ -295,13 +461,68 @@ ipcMain.handle('set-window-visible', (_e, visible) => {
   }
 });
 
+// Whether synthetic input reached our own window the last time we checked, so
+// injections that land somewhere else can still say why nothing happened.
+let injectionArmed = null;
+
+function ownKeyLanded(timeoutMs = 900) {
+  return new Promise((resolve) => {
+    // Unfocused means the key went to someone else's window: that says
+    // nothing about permission, so answer "unknown" rather than "blocked".
+    if (!mainWin || mainWin.isDestroyed() || !mainWin.isFocused()) {
+      return resolve(null);
+    }
+    const wc = mainWin.webContents;
+    const done = (landed) => {
+      clearTimeout(timer);
+      wc.off('before-input-event', onInput);
+      resolve(landed);
+    };
+    const onInput = (_e, input) => {
+      if (input.key === 'Shift') done(true);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    wc.on('before-input-event', onInput);
+  });
+}
+
 // Move to the target point -> click (steal focus) -> paste text -> Enter.
-async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount }) {
+async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount, warmup }) {
   if (!nut) {
     return { ok: false, steps: [], error: nutError || 'nut.js not loaded' };
   }
   const { mouse, keyboard, Point, Button, Key } = nut;
   const steps = [];
+  if (warmup) {
+    // Ubuntu 26.04+ gates XTEST behind a RemoteDesktop portal grant that the
+    // first injection of each app launch triggers — and that injection is
+    // dropped while the dialog waits, silently. Later injections arrive over
+    // Telegram with nobody at the machine to accept, so the renderer fires
+    // this no-op (the pointer stays put and Shift alone reaches no app logic)
+    // to spend that first attempt on purpose. Our own window has focus when
+    // it runs, so the Shift comes back to us and answers whether synthetic
+    // input actually reaches anything.
+    try {
+      const p = await mouse.getPosition();
+      await mouse.setPosition(p);
+      const landed = ownKeyLanded();
+      await keyboard.pressKey(Key.LeftShift);
+      await keyboard.releaseKey(Key.LeftShift);
+      injectionArmed = await landed;
+      return {
+        ok: true,
+        armed: injectionArmed,
+        steps: [injectionArmed ? 'synthetic input armed' : 'synthetic input NOT permitted'],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        armed: false,
+        steps,
+        error: String(err && err.message ? err.message : err),
+      };
+    }
+  }
   // Injection warps the pointer to the zone (possibly on another monitor);
   // keyboard events follow focus, not the pointer, so it's safe to put the
   // pointer back where the user had it once the sequence ends.
@@ -371,7 +592,9 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount 
 // the shared keyboard/mouse/clipboard and splits a message.
 let injectionChain = Promise.resolve();
 ipcMain.handle('run-injection', (_evt, params) => {
-  const run = injectionChain.then(() => doInjection(params));
+  const run = injectionChain
+    .then(() => doInjection(params))
+    .then((result) => ({ armed: injectionArmed, ...result }));
   injectionChain = run.catch(() => {});
   return run;
 });

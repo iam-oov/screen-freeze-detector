@@ -8,9 +8,19 @@ import {
   drawnArea,
   unionBounds,
   bboxCenter,
+  bboxTouchesDisplay,
   isDisplayCovered,
   looksLikeWholeDesktop,
   twoDisplayDirection,
+  frameOwnsBbox,
+  mergeOverlayParts,
+  identifyMarker,
+  highlightBounds,
+  highlightHoles,
+  HIGHLIGHT_PAD,
+  HIGHLIGHT_GUARD,
+  type DisplayMarker,
+  type Rgb,
   type DisplayInfo,
   type ScreenGeometry,
 } from "./capture.ts";
@@ -207,4 +217,167 @@ test("twoDisplayDirection: identical origin (mirrored displays) is null", () => 
   const a = display(0, 0, 1920, 1080);
   const b = display(0, 0, 1920, 1080);
   assert.equal(twoDisplayDirection(a, b), null);
+});
+
+test("bboxTouchesDisplay: zone inside the left monitor touches only it", () => {
+  const left = display(0, 0, 1920, 1080);
+  const right = display(1920, 0, 1920, 1080);
+  const bbox: [number, number, number, number] = [100, 100, 400, 300];
+  assert.equal(bboxTouchesDisplay(bbox, left), true);
+  assert.equal(bboxTouchesDisplay(bbox, right), false);
+});
+
+test("bboxTouchesDisplay: zone spanning the seam touches both", () => {
+  const left = display(0, 0, 1920, 1080);
+  const right = display(1920, 0, 1920, 1080);
+  const bbox: [number, number, number, number] = [1800, 100, 2000, 300];
+  assert.equal(bboxTouchesDisplay(bbox, left), true);
+  assert.equal(bboxTouchesDisplay(bbox, right), true);
+});
+
+test("bboxTouchesDisplay: edge-adjacent bbox (zero overlap) does not touch", () => {
+  const right = display(1920, 0, 1920, 1080);
+  const bbox: [number, number, number, number] = [1500, 100, 1920, 300];
+  assert.equal(bboxTouchesDisplay(bbox, right), false);
+});
+
+const LEFT_FRAME = { x: 0, y: 0, width: 1920, height: 1080 };
+const RIGHT_FRAME = { x: 1920, y: 0, width: 1920, height: 1080 };
+
+test("frameOwnsBbox: a zone belongs to the display holding its centre", () => {
+  assert.equal(frameOwnsBbox(LEFT_FRAME, [100, 200, 400, 400]), true);
+  assert.equal(frameOwnsBbox(RIGHT_FRAME, [100, 200, 400, 400]), false);
+  assert.equal(frameOwnsBbox(RIGHT_FRAME, [2220, 300, 2520, 500]), true);
+});
+
+test("frameOwnsBbox: a zone straddling two displays has exactly one owner", () => {
+  const mostlyRight: [number, number, number, number] = [1800, 100, 2200, 300];
+  assert.equal(frameOwnsBbox(LEFT_FRAME, mostlyRight), false);
+  assert.equal(frameOwnsBbox(RIGHT_FRAME, mostlyRight), true);
+  // centre exactly on the seam (x=1920) goes to the right display only
+  const onSeam: [number, number, number, number] = [1820, 100, 2020, 300];
+  assert.equal(frameOwnsBbox(LEFT_FRAME, onSeam), false);
+  assert.equal(frameOwnsBbox(RIGHT_FRAME, onSeam), true);
+});
+
+test("frameOwnsBbox: a zone on a disconnected display has no owner", () => {
+  const gone: [number, number, number, number] = [4000, 100, 4300, 300];
+  assert.equal(frameOwnsBbox(LEFT_FRAME, gone), false);
+  assert.equal(frameOwnsBbox(RIGHT_FRAME, gone), false);
+});
+
+test("mergeOverlayParts: joins every display's edits, left display first", () => {
+  const merged = mergeOverlayParts([
+    { moved: [[0, [150, 250, 450, 450]]], removed: [2], added: [[800, 600, 1000, 750]], capture: null },
+    { moved: [], removed: [5], added: [[2220, 300, 2520, 500]], capture: null },
+  ]);
+  assert.deepEqual(merged.moved, [[0, [150, 250, 450, 450]]]);
+  assert.deepEqual(merged.added, [
+    [800, 600, 1000, 750],
+    [2220, 300, 2520, 500],
+  ]);
+  assert.deepEqual(merged.removed, [2, 5]);
+  assert.equal(merged.capture, null);
+});
+
+test("mergeOverlayParts: the capture area comes from whichever display holds it", () => {
+  const merged = mergeOverlayParts([
+    { moved: [], removed: [], added: [], capture: null },
+    { moved: [], removed: [], added: [], capture: [2000, 100, 2400, 400] },
+  ]);
+  assert.deepEqual(merged.capture, [2000, 100, 2400, 400]);
+});
+
+test("mergeOverlayParts: no overlays reporting yields an empty edit", () => {
+  assert.deepEqual(mergeOverlayParts([]), { moved: [], removed: [], added: [], capture: null });
+});
+
+const MARKERS: DisplayMarker[] = [
+  { id: 33, rgb: [255, 0, 255] },
+  { id: 1, rgb: [0, 255, 255] },
+];
+const fill = (rgb: Rgb, n = 5): Rgb[] => Array.from({ length: n }, () => rgb);
+
+test("identifyMarker: a stream showing a display's marker resolves to that display", () => {
+  assert.equal(identifyMarker(fill([255, 0, 255]), MARKERS), 33);
+  assert.equal(identifyMarker(fill([0, 255, 255]), MARKERS), 1);
+});
+
+test("identifyMarker: tolerates colour drift from the capture pipeline", () => {
+  assert.equal(identifyMarker(fill([225, 30, 240]), MARKERS), 33);
+});
+
+test("identifyMarker: ordinary desktop content matches no display", () => {
+  assert.equal(identifyMarker(fill([40, 44, 52]), MARKERS), null);
+  assert.equal(identifyMarker(fill([255, 255, 255]), MARKERS), null);
+});
+
+test("identifyMarker: a cursor over one sample point does not break the vote", () => {
+  const samples: Rgb[] = [...fill([0, 255, 255], 4), [0, 0, 0]];
+  assert.equal(identifyMarker(samples, MARKERS), 1);
+});
+
+test("identifyMarker: needs a majority, not a single matching pixel", () => {
+  const samples: Rgb[] = [[255, 0, 255], ...fill([30, 30, 30], 4)];
+  assert.equal(identifyMarker(samples, MARKERS), null);
+});
+
+test("highlightBounds: the window is the zone grown by the pad on every side", () => {
+  assert.deepEqual(highlightBounds([100, 200, 400, 400]), {
+    x: 100 - HIGHLIGHT_PAD,
+    y: 200 - HIGHLIGHT_PAD,
+    width: 300 + 2 * HIGHLIGHT_PAD,
+    height: 200 + 2 * HIGHLIGHT_PAD,
+  });
+});
+
+test("highlightHoles: the zone is punched out of its own window, guard included", () => {
+  const zone: [number, number, number, number] = [100, 200, 400, 400];
+  assert.deepEqual(highlightHoles(highlightBounds(zone), [zone]), [
+    {
+      x: HIGHLIGHT_PAD - HIGHLIGHT_GUARD,
+      y: HIGHLIGHT_PAD - HIGHLIGHT_GUARD,
+      width: 300 + 2 * HIGHLIGHT_GUARD,
+      height: 200 + 2 * HIGHLIGHT_GUARD,
+    },
+  ]);
+});
+
+test("highlightHoles: a neighbour is punched out with its guard, not just its bbox", () => {
+  const zone: [number, number, number, number] = [100, 200, 400, 400];
+  const neighbour: [number, number, number, number] = [420, 200, 700, 400];
+  const hole = highlightHoles(highlightBounds(zone), [zone, neighbour])[1];
+  assert.equal(hole.x, HIGHLIGHT_PAD + 320 - HIGHLIGHT_GUARD);
+  assert.equal(hole.x + hole.width, 300 + 2 * HIGHLIGHT_PAD);
+});
+
+// The capture smears a saturated edge ~2px sideways: with zones 6px apart a ring
+// that merely stayed outside the neighbour's bbox still un-froze it (measured).
+test("highlightHoles: zones 6px apart leave no drawable pixel between them", () => {
+  const left: [number, number, number, number] = [2, 725, 421, 1073];
+  const right: [number, number, number, number] = [427, 724, 843, 1071];
+  const frame = highlightBounds(left);
+  const holes = highlightHoles(frame, [left, right]);
+  const gapStart = left[2] - frame.x;
+  const gapEnd = right[0] - frame.x;
+  for (let x = gapStart; x < gapEnd; x++) {
+    assert.ok(
+      holes.some((h) => x >= h.x && x < h.x + h.width),
+      `column ${x} between the zones is not cleared`,
+    );
+  }
+});
+
+test("highlightHoles: zones that do not reach the window leave no hole", () => {
+  const zone: [number, number, number, number] = [100, 200, 400, 400];
+  const far: [number, number, number, number] = [2220, 300, 2520, 500];
+  assert.equal(highlightHoles(highlightBounds(zone), [zone, far]).length, 1);
+});
+
+test("highlightHoles: follows the real window when the WM moved it", () => {
+  const zone: [number, number, number, number] = [0, 0, 300, 200];
+  const nudged = { x: 0, y: 32, width: 300 + 2 * HIGHLIGHT_PAD, height: 200 + 2 * HIGHLIGHT_PAD };
+  assert.deepEqual(highlightHoles(nudged, [zone]), [
+    { x: 0, y: 0, width: 300 + HIGHLIGHT_GUARD, height: 168 + HIGHLIGHT_GUARD },
+  ]);
 });

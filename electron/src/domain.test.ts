@@ -147,12 +147,6 @@ class FakeSound {
     this.plays += 1;
   }
 }
-class FakeInjector {
-  injected: Array<Bbox | undefined> = [];
-  inject(bbox?: Bbox): void {
-    this.injected.push(bbox);
-  }
-}
 class FakeNotifier {
   sent: string[] = [];
   notifyFrozen(_frame: PixelFrame, name: string): void {
@@ -166,13 +160,11 @@ function run(monitor: FreezeMonitor, zones: ZoneConfig[], states: ZoneState[], n
   }
 }
 
-test("freeze_monitor inject and notify are edge-triggered", () => {
+test("freeze_monitor notify is edge-triggered, sound plays every frozen tick", () => {
   const sound = new FakeSound();
-  const inj = new FakeInjector();
   const notifier = new FakeNotifier();
-  const monitor = new FreezeMonitor(new FakeCapturer(), new AlwaysFrozenComparator(), sound, inj, notifier);
-  // injectEnabled=true so Enter fires (it is per-zone and off by default).
-  const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1", true, true, true)];
+  const monitor = new FreezeMonitor(new FakeCapturer(), new AlwaysFrozenComparator(), sound, notifier);
+  const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1")];
   const states = [new ZoneState()];
 
   // 4 ticks, consec=2: tick1 seeds prevImage, tick2 count=1, tick3 freezes
@@ -180,39 +172,20 @@ test("freeze_monitor inject and notify are edge-triggered", () => {
   run(monitor, zones, states, 4, 2);
 
   assert.equal(sound.plays, 2); // every frozen tick (tick3 + tick4)
-  assert.deepEqual(inj.injected, [[0, 0, 10, 10]]); // edge only
-  assert.deepEqual(notifier.sent, ["Zone 1"]);
-});
-
-test("freeze_monitor respects per-zone inject toggle", () => {
-  const sound = new FakeSound();
-  const inj = new FakeInjector();
-  const notifier = new FakeNotifier();
-  const monitor = new FreezeMonitor(new FakeCapturer(), new AlwaysFrozenComparator(), sound, inj, notifier);
-  const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1")]; // injectEnabled defaults false
-  const states = [new ZoneState()];
-
-  run(monitor, zones, states, 4, 2);
-
-  assert.deepEqual(inj.injected, []); // Enter off -> no injection...
-  assert.equal(sound.plays, 2); // ...but sound + notify still fire
-  assert.deepEqual(notifier.sent, ["Zone 1"]);
+  assert.deepEqual(notifier.sent, ["Zone 1"]); // edge only
 });
 
 test("freeze_monitor respects per-zone sound toggle", () => {
   const sound = new FakeSound();
-  const inj = new FakeInjector();
   const notifier = new FakeNotifier();
-  const monitor = new FreezeMonitor(new FakeCapturer(), new AlwaysFrozenComparator(), sound, inj, notifier);
-  // soundEnabled=false, injectEnabled=true
-  const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1", true, false, true)];
+  const monitor = new FreezeMonitor(new FakeCapturer(), new AlwaysFrozenComparator(), sound, notifier);
+  const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1", true, false)]; // soundEnabled=false
   const states = [new ZoneState()];
 
   run(monitor, zones, states, 4, 2);
 
   assert.equal(sound.plays, 0); // muted...
-  assert.deepEqual(inj.injected, [[0, 0, 10, 10]]); // ...but edge still fires
-  assert.deepEqual(notifier.sent, ["Zone 1"]);
+  assert.deepEqual(notifier.sent, ["Zone 1"]); // ...but the edge still notifies
 });
 
 class FlakyCapturer {
@@ -225,11 +198,10 @@ class FlakyCapturer {
 
 test("freeze_monitor: grabRegion throw sets captureFailed and leaves isFrozen untouched", () => {
   const sound = new FakeSound();
-  const inj = new FakeInjector();
   const notifier = new FakeNotifier();
   const capturer = new FlakyCapturer();
-  const monitor = new FreezeMonitor(capturer, new AlwaysFrozenComparator(), sound, inj, notifier);
-  const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1", true, true, true)];
+  const monitor = new FreezeMonitor(capturer, new AlwaysFrozenComparator(), sound, notifier);
+  const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1")];
   const states = [new ZoneState()];
 
   run(monitor, zones, states, 4, 2); // freezes on tick 3 (edge), stays frozen tick 4
@@ -245,10 +217,9 @@ test("freeze_monitor: grabRegion throw sets captureFailed and leaves isFrozen un
 
 test("freeze_monitor: captureFailed clears on the next successful grab", () => {
   const sound = new FakeSound();
-  const inj = new FakeInjector();
   const notifier = new FakeNotifier();
   const capturer = new FlakyCapturer();
-  const monitor = new FreezeMonitor(capturer, new AlwaysFrozenComparator(), sound, inj, notifier);
+  const monitor = new FreezeMonitor(capturer, new AlwaysFrozenComparator(), sound, notifier);
   const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1")];
   const states = [new ZoneState()];
 
@@ -263,16 +234,14 @@ test("freeze_monitor: captureFailed clears on the next successful grab", () => {
 
 test("freeze_monitor skips disabled zone", () => {
   const sound = new FakeSound();
-  const inj = new FakeInjector();
   const notifier = new FakeNotifier();
-  const monitor = new FreezeMonitor(new FakeCapturer(), new AlwaysFrozenComparator(), sound, inj, notifier);
+  const monitor = new FreezeMonitor(new FakeCapturer(), new AlwaysFrozenComparator(), sound, notifier);
   const zones = [new ZoneConfig([0, 0, 10, 10], "Zone 1", false)]; // enabled=false
   const states = [new ZoneState()];
 
   run(monitor, zones, states, 4, 2);
 
   assert.equal(sound.plays, 0);
-  assert.deepEqual(inj.injected, []);
   assert.deepEqual(notifier.sent, []);
   assert.equal(states[0].prevImage, null); // never captured
 });

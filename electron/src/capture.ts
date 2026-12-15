@@ -107,6 +107,15 @@ export function isDisplayCovered(display: DisplayInfo, screens: ScreenGeometry[]
   return drawnArea(draws) >= display.width * display.height;
 }
 
+export function bboxTouchesDisplay(bbox: Bbox, d: DisplayInfo): boolean {
+  return (
+    bbox[0] < d.x + d.width &&
+    bbox[2] > d.x &&
+    bbox[1] < d.y + d.height &&
+    bbox[3] > d.y
+  );
+}
+
 // True when a single stream looks like it already covers the WHOLE virtual
 // desktop rather than just the one display it was requested for (e.g. a
 // Wayland "Entire screen" portal source). Aspect ratio alone false-positives
@@ -218,12 +227,35 @@ export class ScreenCapturer implements RegionCapturer {
   // `screens` — used both by the manual "Screens" re-pick and before
   // registering a whole-desktop stream in place of the individual displays.
   stopAll(): void {
-    for (const s of this.screens) {
-      (s.video.srcObject as MediaStream | null)?.getTracks().forEach((t) => t.stop());
-      s.video.remove();
-    }
+    for (const s of this.screens) releaseCaptured(s);
     this.screens = [];
   }
+}
+
+export function releaseCaptured(screen: CapturedScreen): void {
+  (screen.video.srcObject as MediaStream | null)?.getTracks().forEach((t) => t.stop());
+  screen.video.remove();
+}
+
+export type Rgb = [number, number, number];
+
+export interface DisplayMarker {
+  id: number;
+  rgb: Rgb;
+}
+
+const MARKER_TOLERANCE = 70;
+
+export function identifyMarker(samples: Rgb[], markers: DisplayMarker[]): number | null {
+  const votes = new Map<number, number>();
+  for (const sample of samples) {
+    const hit = markers.find((m) =>
+      m.rgb.every((v, i) => Math.abs(v - sample[i]) <= MARKER_TOLERANCE),
+    );
+    if (hit) votes.set(hit.id, (votes.get(hit.id) ?? 0) + 1);
+  }
+  for (const [id, count] of votes) if (count * 2 > samples.length) return id;
+  return null;
 }
 
 // Maps a selection rectangle drawn over the displayed screenshot (CSS pixels,
@@ -257,6 +289,65 @@ export function cssRectToBbox(
     Math.max(x1, x2) + originX,
     Math.max(y1, y2) + originY,
   ];
+}
+
+export interface OverlayFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface OverlayPart {
+  moved: [number, Bbox][];
+  removed: number[];
+  added: Bbox[];
+  capture: Bbox | null;
+}
+
+export function frameOwnsBbox(frame: OverlayFrame, bbox: Bbox): boolean {
+  const c = bboxCenter(bbox);
+  return (
+    c.x >= frame.x &&
+    c.x < frame.x + frame.width &&
+    c.y >= frame.y &&
+    c.y < frame.y + frame.height
+  );
+}
+
+export const HIGHLIGHT_GUARD = 6;
+export const HIGHLIGHT_RING = 4;
+export const HIGHLIGHT_TAG = 18;
+export const HIGHLIGHT_PAD = HIGHLIGHT_GUARD + HIGHLIGHT_RING + HIGHLIGHT_TAG;
+
+export function highlightBounds(bbox: Bbox): OverlayFrame {
+  return {
+    x: bbox[0] - HIGHLIGHT_PAD,
+    y: bbox[1] - HIGHLIGHT_PAD,
+    width: bbox[2] - bbox[0] + 2 * HIGHLIGHT_PAD,
+    height: bbox[3] - bbox[1] + 2 * HIGHLIGHT_PAD,
+  };
+}
+
+export function highlightHoles(frame: OverlayFrame, zones: Bbox[]): OverlayFrame[] {
+  return zones
+    .map((b) => {
+      const left = Math.max(0, b[0] - HIGHLIGHT_GUARD - frame.x);
+      const top = Math.max(0, b[1] - HIGHLIGHT_GUARD - frame.y);
+      const right = Math.min(frame.width, b[2] + HIGHLIGHT_GUARD - frame.x);
+      const bottom = Math.min(frame.height, b[3] + HIGHLIGHT_GUARD - frame.y);
+      return { x: left, y: top, width: right - left, height: bottom - top };
+    })
+    .filter((hole) => hole.width > 0 && hole.height > 0);
+}
+
+export function mergeOverlayParts(parts: OverlayPart[]): OverlayPart {
+  return {
+    moved: parts.flatMap((p) => p.moved),
+    removed: parts.flatMap((p) => p.removed),
+    added: parts.flatMap((p) => p.added),
+    capture: parts.find((p) => p.capture)?.capture ?? null,
+  };
 }
 
 // Acquires one stream for one display: tells main.js which display's source

@@ -17,7 +17,6 @@ export class ZoneConfig {
   name: string;
   enabled: boolean;
   soundEnabled: boolean;
-  injectEnabled: boolean;
   // Renderer-gated (not used by checkZones): whether this zone talks to Telegram.
   // Lives here so all per-zone toggles share one config object.
   telegramEnabled: boolean;
@@ -29,7 +28,6 @@ export class ZoneConfig {
     name: string,
     enabled = true,
     soundEnabled = true,
-    injectEnabled = false,
     telegramEnabled = false,
     photoBbox: Bbox | null = null,
   ) {
@@ -37,7 +35,6 @@ export class ZoneConfig {
     this.name = name;
     this.enabled = enabled;
     this.soundEnabled = soundEnabled;
-    this.injectEnabled = injectEnabled;
     this.telegramEnabled = telegramEnabled;
     this.photoBbox = photoBbox;
   }
@@ -127,9 +124,6 @@ export interface RegionCapturer {
 export interface SoundPlayer {
   play(): void;
 }
-export interface InputInjector {
-  inject(bbox?: Bbox): void;
-}
 export interface RemoteNotifier {
   notifyFrozen(frame: PixelFrame, zoneName: string): void;
 }
@@ -138,20 +132,17 @@ export class FreezeMonitor {
   private capturer: RegionCapturer;
   private comparator: ImageComparator;
   private sound: SoundPlayer;
-  private injector: InputInjector;
   private notifier: RemoteNotifier;
 
   constructor(
     capturer: RegionCapturer,
     comparator: ImageComparator,
     sound: SoundPlayer,
-    injector: InputInjector,
     notifier: RemoteNotifier,
   ) {
     this.capturer = capturer;
     this.comparator = comparator;
     this.sound = sound;
-    this.injector = injector;
     this.notifier = notifier;
   }
 
@@ -185,16 +176,12 @@ export class FreezeMonitor {
         const wasFrozen = state.isFrozen;
         state.update(similarity, threshold, consecRequired);
         if (state.isFrozen) {
-          // Sound plays every frozen tick; Enter + notify fire ONCE on the
+          // Sound plays every frozen tick; the notify fires ONCE on the
           // not-frozen -> frozen edge. Do not collapse these.
           if (zone.soundEnabled) {
             this.sound.play();
           }
           if (!wasFrozen) {
-            // Enter is per-zone and opt-in (zone.injectEnabled), like sound.
-            if (zone.injectEnabled) {
-              this.injector.inject(zone.bbox);
-            }
             this.notifier.notifyFrozen(newImg, zone.name);
           }
         }

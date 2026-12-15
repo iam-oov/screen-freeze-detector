@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Frozen zone</title>
+    <style>
+      html, body {
+        margin: 0; width: 100%; height: 100%; overflow: hidden;
+        background: transparent;
+      }
+      #ring {
+        position: absolute; inset: 0; width: 100%; height: 100%;
+        visibility: hidden;
+      }
+      #ring.on {
+        visibility: visible;
+        animation: blink 1s steps(1, end) infinite;
+      }
+      @keyframes blink {
+        0% { opacity: 1; }
+        50% { opacity: 0; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="ring"></canvas>
+    <script src="highlight.js"></script>
+  </body>
+</html>
