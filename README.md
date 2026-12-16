@@ -16,12 +16,17 @@ image to Telegram. From Telegram you can answer: what you write is typed into th
 - Each zone can have a name (click its code in the table), shown next to the code, on
   the blinking frame and in Telegram.
 - Each zone shows its monitor, a live similarity value and a traffic-light state: green
-  while it changes, yellow when it stops, red once it counts as frozen. A zone that is not
-  being checked says so (`Idle`, `Off` or `No capture`).
+  (`OK`) while it changes, yellow (`Still 2/4`) when it stops, red (`Frozen`) once it has
+  been still long enough. A zone that is not being checked says so (`Idle`, `Off` or
+  `No capture`).
+- While monitoring runs, the top bar turns green and reads **Watching N zones**, so you
+  can tell at a glance whether the app is watching.
 - A blinking frame with the zone's code appears around every frozen zone.
 - Per zone: active switch, sound, Telegram, and a separate capture area for the photo sent
   to Telegram.
-- Detection controls: similarity threshold, capture interval, consecutive frames, volume.
+- Detection controls: similarity threshold, capture interval, consecutive frames, volume,
+  with the resulting delay shown above them ("Alerts after about 20 s without change").
+  **Reset everything**, in the bottom bar, restores them and removes every zone.
 - Telegram remote control: alerts with the zone's image, typed replies, images, and key
   actions (Enter, Ctrl+C, arrows).
 - In-app updates: one click installs a new version.
@@ -59,8 +64,9 @@ the macOS notes in [`CLAUDE.md`](CLAUDE.md).
    cancel.
 2. Press **Start** (or F10). The system asks which screen to share, once per monitor that
    has zones. Share them in any order: the app works out which is which.
-3. Leave it running. A zone turns red and starts blinking after it has been still for the
-   configured number of captures.
+3. Leave it running: the top bar turns green and reads **Watching N zones**. A zone turns
+   red and starts blinking after it has been still for the configured number of captures.
+   Press **Stop** (or F10) to stop watching.
 
 ### System dialogs you will see on Linux
 

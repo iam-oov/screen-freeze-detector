@@ -15,3 +15,11 @@ código de la zona.
 Para ver las flechas, la zona debe mostrar algo que se mueva con ellas, por ejemplo una
 pregunta de Claude Code con varias opciones. Para `ctrlc`, la zona debe tener una tarea en
 curso que se pueda interrumpir sin perder trabajo.
+
+## Probar en el escritorio real (1.14)
+
+- [ ] Al presionar Start con una zona que tiene Telegram, el diálogo "Remote Desktop"
+  aparece después de compartir pantalla, y la etiqueta junto a la versión pasa a
+  "Remote typing on" al aceptarlo.
+- [ ] Si el diálogo queda abierto más de un minuto, la etiqueta no pasa sola a
+  "Remote typing off · Allow".
