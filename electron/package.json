@@ -1,6 +1,6 @@
 {
   "name": "screensound-electron",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "private": true,
   "description": "screensound (Electron): monitors screen zones and reacts when they freeze, with a sound alert, an on-screen frame and a Telegram remote.",
   "homepage": "https://github.com/iam-oov/screen-freeze-detector",
