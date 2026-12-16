@@ -3,6 +3,7 @@
   "version": "1.14.1",
   "private": true,
   "description": "screensound (Electron): monitors screen zones and reacts when they freeze, with a sound alert, an on-screen frame and a Telegram remote.",
+  "license": "MIT",
   "homepage": "https://github.com/iam-oov/screen-freeze-detector",
   "author": "osvaldo hinojosa <osvaldo@tiriel.ai>",
   "main": "main.js",
@@ -59,12 +60,5 @@
   },
   "dependencies": {
     "@nut-tree-fork/nut-js": "^4.2.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "electron",
-      "@nut-tree-fork/libnut",
-      "esbuild"
-    ]
   }
 }

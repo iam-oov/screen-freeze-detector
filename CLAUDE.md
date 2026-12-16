@@ -53,9 +53,9 @@ pnpm dist            # macOS dmg, run on the Mac
 
 `./build_deb.sh` (repo root) wraps `pnpm dist:linux` and prints the install command.
 
-`pnpm install` needs `electron/pnpm-workspace.yaml` (`allowBuilds: esbuild`): pnpm 12 no
-longer reads the `pnpm.onlyBuiltDependencies` block of `package.json`. Electron downloads
-its binary the first time it runs, not at install.
+`pnpm install` needs `electron/pnpm-workspace.yaml` (`allowBuilds: esbuild`): pnpm 12
+reads build permissions only from there. Electron downloads its binary the first time it
+runs, not at install.
 
 ## Key files (all under `electron/` unless noted)
 

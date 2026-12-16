@@ -164,4 +164,4 @@ copies then offer the update.
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
