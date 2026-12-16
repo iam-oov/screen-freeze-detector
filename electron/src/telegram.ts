@@ -11,6 +11,7 @@ import type { PixelFrame } from "./domain.ts";
 
 const API = "https://api.telegram.org";
 const INLINE_HINT = " · no ✏️ buttons: send /setinline to @BotFather";
+const POLL_RETRY_MS = 5000;
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -441,6 +442,7 @@ export class TelegramPoller implements CommandSource {
     image?: IncomingImage,
   ) => void | Promise<void>;
   private onCallback: (code: string) => string | void;
+  private retryMs: number;
   private running = false;
   private offset: number | null = null;
 
@@ -449,11 +451,13 @@ export class TelegramPoller implements CommandSource {
     chatId: string,
     onCommand: (text: string, threadId?: number, image?: IncomingImage) => void | Promise<void>,
     onCallback: (code: string) => string | void = () => {},
+    retryMs = POLL_RETRY_MS,
   ) {
     this.token = token;
     this.chatId = chatId;
     this.onCommand = onCommand;
     this.onCallback = onCallback;
+    this.retryMs = retryMs;
   }
 
   configured(): boolean {
@@ -472,9 +476,13 @@ export class TelegramPoller implements CommandSource {
   }
 
   private async loop(): Promise<void> {
-    await this.skipBacklog(); // never inject messages that predate start()
+    if (!(await this.skipBacklog())) return; // never inject messages that predate start()
     while (this.running) {
       const updates = await this.getUpdates(25);
+      if (updates === null) {
+        await this.pause(); // a failed poll returns at once: offline, 401, 409, 429
+        continue;
+      }
       for (const u of updates) {
         this.offset = u.update_id + 1;
         const command = this.commandFrom(u);
@@ -493,21 +501,32 @@ export class TelegramPoller implements CommandSource {
     }
   }
 
-  private async skipBacklog(): Promise<void> {
-    const updates = await this.getUpdates(0);
-    if (updates.length) this.offset = updates[updates.length - 1].update_id + 1;
+  private async skipBacklog(): Promise<boolean> {
+    while (this.running) {
+      const updates = await this.getUpdates(0);
+      if (updates !== null) {
+        if (updates.length) this.offset = updates[updates.length - 1].update_id + 1;
+        return true;
+      }
+      await this.pause(); // without an offset the next poll would hand over the backlog
+    }
+    return false;
   }
 
-  private async getUpdates(timeout: number): Promise<any[]> {
+  private async getUpdates(timeout: number): Promise<any[] | null> {
     try {
       const params = new URLSearchParams({ timeout: String(timeout) });
       if (this.offset !== null) params.set("offset", String(this.offset));
       const res = await fetch(`${API}/bot${this.token}/getUpdates?${params.toString()}`);
       const data = await res.json();
-      return data.ok ? data.result : [];
+      return data.ok ? data.result : null;
     } catch {
-      return []; // network blips: just retry next loop
+      return null;
     }
+  }
+
+  private pause(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, this.retryMs));
   }
 
   // Only obey messages from the configured chat — nobody else with the bot can

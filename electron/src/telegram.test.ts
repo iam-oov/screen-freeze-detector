@@ -18,6 +18,7 @@ import {
   parseDown,
   parseEnter,
   TelegramNotifier,
+  TelegramPoller,
 } from "./telegram.ts";
 
 const CODES = ["z1", "z2", "z3"];
@@ -401,4 +402,64 @@ test("a named zone's topic uses its name, an unnamed one its monitor", () => {
   assert.equal(zoneTopicName("z3", "api", 2), "z3-api");
   assert.equal(zoneTopicName("z3", "", 2), "z3-m2");
   assert.equal(zoneTopicName("z3", "", null), "z3");
+});
+
+// Fake getUpdates: each queued answer is a list of updates, or an Error for a
+// failed call (offline, refused). Once the queue is empty the poller is stopped.
+async function pollWith(answers: (any[] | Error)[]): Promise<{ urls: string[]; typed: string[] }> {
+  const urls: string[] = [];
+  const typed: string[] = [];
+  const realFetch = globalThis.fetch;
+  let poller: TelegramPoller;
+  const done = new Promise<void>((resolve) => {
+    globalThis.fetch = (async (url: string) => {
+      urls.push(url);
+      const answer = answers.shift();
+      if (answer instanceof Error) throw answer;
+      if (!answer) {
+        poller.stop();
+        resolve();
+      }
+      return { json: async () => ({ ok: true, result: answer ?? [] }) } as Response;
+    }) as typeof fetch;
+  });
+  poller = new TelegramPoller("token", "42", (text) => void typed.push(text), () => {}, 1);
+  try {
+    poller.start();
+    await done;
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  return { urls, typed };
+}
+
+const update = (id: number, text: string) => ({ update_id: id, message: { chat: { id: 42 }, text } });
+
+test("TelegramPoller: a failed backlog skip is retried, so old messages are never typed", async () => {
+  const { urls, typed } = await pollWith([
+    new TypeError("fetch failed"),
+    [update(7, "z1 ctrlc")],
+    [update(8, "z1: hi")],
+  ]);
+  assert.deepEqual(typed, ["z1: hi"]);
+  assert.match(urls[2], /offset=8/);
+});
+
+test("TelegramPoller: a failed poll waits before the next one instead of spinning", async () => {
+  let calls = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    await new Promise((resolve) => setImmediate(resolve));
+    throw new TypeError("fetch failed");
+  }) as typeof fetch;
+  const poller = new TelegramPoller("token", "42", () => {}, () => {}, 40);
+  try {
+    poller.start();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } finally {
+    poller.stop();
+    globalThis.fetch = realFetch;
+  }
+  assert.ok(calls <= 3, `${calls} calls in 100 ms`);
 });
