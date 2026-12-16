@@ -23,3 +23,13 @@ curso que se pueda interrumpir sin perder trabajo.
   "Remote typing on" al aceptarlo.
 - [ ] Si el diálogo queda abierto más de un minuto, la etiqueta no pasa sola a
   "Remote typing off · Allow".
+
+## Por resolver
+
+- [ ] Licencia: el README dice MIT, pero el repo no tiene archivo `LICENSE` y GitHub no
+  detecta ninguna. Agregar el archivo o cambiar el README.
+- [ ] Rama `feat/mac-self-update` (botón de actualizar en macOS): quedó basada en la 1.11.1
+  y su build de prueba falla porque `GH_TOKEN` está definido para todo el workflow.
+  Rebasarla sobre main y arreglar el workflow, o descartarla.
+- [ ] Quitar el bloque `"pnpm".onlyBuiltDependencies` de `electron/package.json`: pnpm 12 ya
+  no lo lee (lo reemplaza `electron/pnpm-workspace.yaml`).
