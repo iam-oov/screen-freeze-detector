@@ -64,6 +64,7 @@ import {
   armChip,
   cleanZoneLabel,
   configStartsCollapsed,
+  runBadgeText,
   type TelegramSetup,
   ZONE_LABEL_MAX,
   zoneTag,
@@ -104,6 +105,7 @@ const verEl = $('ver');
 const updateBtn = $('updateBtn') as HTMLButtonElement;
 const toggleBtn = $('toggleBtn') as HTMLButtonElement;
 const runBadge = $('runBadge');
+const topbar = document.querySelector('.topbar') as HTMLElement;
 const cfg = $('cfg');
 const cfgHeader = $('cfgHeader');
 const thresholdEl = $('threshold') as HTMLInputElement;
@@ -832,6 +834,7 @@ function activeCount(): number {
 
 function refreshCounts(): void {
   zCount.textContent = `${activeCount()} active`;
+  runBadge.innerHTML = `<span class="dot"></span> ${runBadgeText(running, activeCount())}`;
   showBtn.disabled = zones.length === 0;
   toggleBtn.disabled = !running && activeCount() === 0;
   paintArm();
@@ -1228,9 +1231,9 @@ function setRunning(on: boolean): void {
   toggleBtn.innerHTML = on
     ? `${SVG_STOP}<span>Stop · ${HOTKEYS.toggle}</span>`
     : `${SVG_PLAY}<span>Start · ${HOTKEYS.toggle}</span>`;
-  toggleBtn.classList.toggle('is-stopped', !on);
-  runBadge.className = `badge ${on ? 'badge-ok' : 'badge-idle'}`;
-  runBadge.innerHTML = `<span class="dot"></span> ${on ? 'Running' : 'Stopped'}`;
+  toggleBtn.classList.toggle('is-running', on);
+  topbar.classList.toggle('is-running', on);
+  runBadge.className = `badge ${on ? 'badge-live' : 'badge-idle'}`;
   zones.forEach(paintZone);
   refreshCounts();
 }

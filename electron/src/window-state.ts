@@ -47,6 +47,11 @@ export function rowLabel(kind: RowKind, stillCount: number, needed: number): str
   return `${ROW_LABEL.warn} ${Math.min(stillCount, needed)}/${needed}`;
 }
 
+export function runBadgeText(running: boolean, active: number): string {
+  if (!running) return 'Stopped';
+  return `Watching ${active} ${active === 1 ? 'zone' : 'zones'}`;
+}
+
 export type TelegramSetup = 'pending' | 'missing' | 'connected' | 'failed';
 
 export function configStartsCollapsed(zoneCount: number, telegram: TelegramSetup): boolean | null {

@@ -5,6 +5,7 @@ import {
   armChip,
   cleanZoneLabel,
   configStartsCollapsed,
+  runBadgeText,
   zoneTag,
   isLive,
   REMOTE_TYPING_REQUEST,
@@ -54,6 +55,12 @@ test('a zone that stopped changing shows how close it is to frozen', () => {
   assert.equal(rowLabel('ok', 0, 4), 'OK');
   assert.equal(rowLabel('frozen', 4, 4), 'Frozen');
   assert.equal(rowLabel('no-capture', 0, 4), 'No capture');
+});
+
+test('the run badge says what is being watched, or that nothing is', () => {
+  assert.equal(runBadgeText(false, 3), 'Stopped');
+  assert.equal(runBadgeText(true, 3), 'Watching 3 zones');
+  assert.equal(runBadgeText(true, 1), 'Watching 1 zone');
 });
 
 test('the configuration starts collapsed only when zones and Telegram are ready', () => {

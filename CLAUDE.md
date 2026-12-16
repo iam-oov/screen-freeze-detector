@@ -318,7 +318,10 @@ in `src/telegram.ts`. Constants used by one module only live in that module.
 - All UI text is in English. Light theme.
 - **Red means "needs you".** It is reserved for a frozen zone and for errors. The accent
   pink (`#f5365c`) is the logo only; a control that is on is drawn in green, one that is
-  off in grey, and Stop is a dark neutral button.
+  off in grey.
+- **Green is the running state, not a button.** While monitoring runs the header is tinted
+  green and its badge reads "Watching N zones"; stopped, the header is plain. Start is a
+  dark button and Stop a light one, so the colour never suggests the opposite state.
 - Text keeps a contrast of at least 4.5:1 (`--muted` for secondary text); icons at least
   3:1.
 - No comments by default: clear names and small functions explain the what. Reserve
