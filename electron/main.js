@@ -626,7 +626,7 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
     // window has focus, never into whatever the user is typing in, and an
     // inconclusive check never overwrites what is already known.
     const ownFocus = mainWin && !mainWin.isDestroyed() && mainWin.isFocused();
-    if (recheck && !ownFocus) return { ok: true, armed: injectionArmed, steps: [] };
+    if (recheck && !ownFocus) return { ok: true, armed: injectionArmed, checked: false, steps: [] };
     try {
       const p = await mouse.getPosition();
       await mouse.setPosition(p);
@@ -638,6 +638,7 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
       return {
         ok: true,
         armed: injectionArmed,
+        checked: answer !== null,
         steps: [injectionArmed ? 'synthetic input armed' : 'synthetic input NOT permitted'],
       };
     } catch (err) {

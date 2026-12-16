@@ -8,29 +8,38 @@
         --bg: #ffffff;
         --soft: #fafafa;
         --ink: #1a1a1f;
-        --muted: #9a9aa6;
-        --label: #8a8a96;
+        --muted: #6b6b76;
+        --label: #6b6b76;
+        --chip: #f1f1f4;
         --line: #ececec;
         --line-2: #e6e6e9;
         --accent: #f5365c;
-        --accent-press: #e22a4e;
         --dark: #16161a;
-        --ok: #21a366;
+        --dark-press: #33333b;
+        --icon-off: #8a8a96;
+        --ok: #157a4b;
+        --ok-press: #126c41;
         --ok-bg: #e7f7ef;
-        --warn: #b9870a;
+        --warn: #7a5800;
         --warn-bg: #fbf1cf;
         --warn-bar: #f3c33b;
-        --frozen: #e0463e;
+        --frozen: #b8271f;
         --frozen-bg: #fde8e7;
         --tg: #2f8bff;
       }
       * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
       body {
         margin: 0; background: var(--bg); color: var(--ink);
         font-family: system-ui, -apple-system, sans-serif; font-size: 14px;
+        min-height: 100vh; display: flex; flex-direction: column;
+        accent-color: var(--dark);
       }
+      ::selection { background: #fbd3dc; color: var(--ink); }
       .muted { color: var(--muted); }
       button { font-family: inherit; cursor: pointer; }
+      :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+      .hint { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
 
       /* --- header --- */
       .topbar {
@@ -43,15 +52,20 @@
         display: grid; place-items: center; color: #fff;
         box-shadow: 0 4px 12px rgba(245, 54, 92, 0.3);
       }
-      .header-actions { display: flex; align-items: center; gap: 10px; }
+      .header-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+      .header-actions button { white-space: nowrap; }
       .title-row { display: flex; align-items: center; gap: 10px; }
       h1 { font-size: 16px; margin: 0; font-weight: 700; }
-      .ver { font-size: 11px; color: var(--muted); margin-top: 1px; }
+      .ver {
+        display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+        font-size: 11px; color: var(--muted); margin-top: 3px;
+      }
       .update-pill {
-        margin-left: 6px; padding: 1px 8px; border: 0; border-radius: 999px;
-        background: var(--accent); color: #fff; font-size: 11px; font-weight: 600;
+        padding: 1px 8px; border: 0; border-radius: 999px;
+        background: var(--dark); color: #fff; font-size: 11px; font-weight: 600;
         cursor: pointer;
       }
+      .update-pill:hover { background: var(--dark-press); }
       .update-pill:disabled { opacity: 0.6; cursor: default; }
       .badge {
         display: inline-flex; align-items: center; gap: 6px;
@@ -59,16 +73,21 @@
       }
       .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
       .badge-ok { color: var(--ok); background: var(--ok-bg); }
-      .badge-idle { color: var(--muted); background: #f1f1f4; }
-      .badge-err { color: var(--accent); background: #fde8ee; }
+      .badge-idle { color: var(--muted); background: var(--chip); }
+      .badge-err { color: var(--frozen); background: var(--frozen-bg); }
+      .badge-warn { color: var(--warn); background: var(--warn-bg); }
+      .arm-chip { border: 0; font-family: inherit; cursor: default; font-size: 11px; padding: 2px 9px; }
+      .arm-chip:disabled { opacity: 1; }
+      .arm-chip.is-action { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+      .arm-chip.is-action:hover { background: var(--warn-bar); }
       .btn-toggle {
         border: none; border-radius: 9px; padding: 10px 18px;
-        font-size: 14px; font-weight: 600; color: #fff; background: var(--accent);
+        font-size: 14px; font-weight: 600; color: #fff; background: var(--dark);
         display: inline-flex; align-items: center; gap: 8px;
       }
-      .btn-toggle:hover { background: var(--accent-press); }
+      .btn-toggle:hover { background: var(--dark-press); }
       .btn-toggle.is-stopped { background: var(--ok); }
-      .btn-toggle.is-stopped:hover { background: #1c8f59; }
+      .btn-toggle.is-stopped:hover { background: var(--ok-press); }
       .btn-toggle:disabled { opacity: 0.45; cursor: default; }
       .btn-toggle:disabled:hover { background: var(--ok); }
 
@@ -77,7 +96,10 @@
       .cfg-head {
         display: flex; align-items: center; justify-content: space-between;
         padding: 13px 20px; cursor: pointer; user-select: none;
+        width: 100%; border: 0; background: none; color: inherit;
+        font: inherit; text-align: left;
       }
+      .cfg-head:focus-visible { outline-offset: -2px; }
       .cfg-title { display: flex; align-items: center; gap: 8px; }
       .cfg-gear { color: var(--muted); flex: 0 0 auto; }
       .cfg-sub { font-size: 11px; color: var(--muted); }
@@ -86,12 +108,12 @@
       .cfg.collapsed .cfg-body { display: none; }
       .cfg-grid { display: grid; grid-template-columns: 1fr 1fr; }
       .btn-reset {
-        display: inline-flex; align-items: center; gap: 6px;
-        margin-top: 18px; padding: 5px 0;
-        background: none; border: none; cursor: pointer;
-        color: var(--muted); font-size: 12px; font-weight: 500;
+        display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+        padding: 0 0 0 14px; border: 0; border-left: 1px solid var(--line-2);
+        background: none; cursor: pointer;
+        color: var(--muted); font-size: 12.5px; font-weight: 500;
       }
-      .btn-reset:hover { color: var(--accent); }
+      .btn-reset:hover { color: var(--frozen); }
       .col { padding: 18px 22px 22px; }
       .col-detect { background: var(--soft); border-right: 1px solid var(--line); }
       .col-label {
@@ -99,6 +121,8 @@
         font-size: 11px; font-weight: 700; letter-spacing: 0.6px;
         color: var(--label); text-transform: uppercase; margin-bottom: 16px;
       }
+      .col-label + .hint { margin: -8px 0 16px; white-space: nowrap; }
+      .field + .hint { margin: -8px 0 12px; }
       .col-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
       .col-head .col-label { margin-bottom: 0; }
       .tgdot { width: 9px; height: 9px; border-radius: 50%; background: var(--tg); }
@@ -107,7 +131,7 @@
       .field:last-child { margin-bottom: 0; }
       .field-row { display: flex; align-items: center; justify-content: space-between; }
       .valctl { display: inline-flex; align-items: center; gap: 6px; }
-      .unit { font-size: 13px; font-weight: 600; color: var(--muted); min-width: 10px; }
+      .unit { color: var(--muted); }
       .field label { font-size: 13.5px; }
       .field .val { font-size: 14px; font-weight: 700; }
       .field-inline { display: flex; align-items: center; justify-content: space-between; }
@@ -117,6 +141,7 @@
         border-radius: 999px; background: var(--line); outline: none;
         cursor: pointer; margin: 9px 0 0;
       }
+      input[type="range"]:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
       input[type="range"]::-webkit-slider-thumb {
         -webkit-appearance: none; appearance: none; width: 18px; height: 18px;
         border-radius: 50%; background: #fff; border: 1px solid #cfcfd8;
@@ -141,14 +166,8 @@
         border-radius: 8px; background: #fff; color: var(--ink); font-size: 13.5px;
         font-family: inherit;
       }
-      .text-input::placeholder { color: #c2c2cc; }
+      .text-input::placeholder { color: var(--muted); }
       .field > label { display: block; margin-bottom: 6px; }
-      .row-inline { display: flex; gap: 8px; }
-      .row-inline .text-input { flex: 1; }
-      .btn-dark {
-        border: none; border-radius: 8px; padding: 0 18px; background: var(--dark);
-        color: #fff; font-size: 13.5px; font-weight: 600;
-      }
       .btn-outline {
         border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 13px;
         background: #fff; color: var(--ink); font-size: 13px; font-weight: 500;
@@ -157,17 +176,13 @@
       .btn-outline:hover { background: var(--soft); }
       .btn-outline:disabled { opacity: 0.45; cursor: default; }
       .btn-outline:disabled:hover { background: #fff; }
-      .btn-outline.warn { border-color: var(--warn-bar); background: var(--warn-bg); color: var(--warn); }
       .tg-status { font-size: 12px; min-height: 14px; }
-      .arm-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 10px; }
-      .arm-row .btn-outline { flex: none; padding: 6px 11px; font-size: 12.5px; }
-      .arm-row .btn-outline:disabled { opacity: 0.6; cursor: default; }
-      .arm-state { font-size: 12px; }
 
       /* toggle switch */
       .switch { position: relative; display: inline-block; width: 42px; height: 24px; }
       .switch.sm { width: 36px; height: 20px; }
       .switch input { opacity: 0; width: 0; height: 0; }
+      .switch input:focus-visible + .slider { outline: 2px solid var(--ink); outline-offset: 2px; }
       .switch .slider {
         position: absolute; inset: 0; border-radius: 999px; background: #d7d7de;
         transition: background 0.15s;
@@ -178,7 +193,7 @@
         box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
       }
       .switch.sm .slider::before { height: 14px; width: 14px; }
-      .switch input:checked + .slider { background: var(--dark); }
+      .switch input:checked + .slider { background: var(--ok); }
       .switch input:checked + .slider::before { transform: translateX(18px); }
       .switch.sm input:checked + .slider::before { transform: translateX(16px); }
 
@@ -188,17 +203,17 @@
       .zones-title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
       .chip {
         font-size: 11px; font-weight: 600; color: var(--muted);
-        background: #f1f1f4; padding: 2px 9px; border-radius: 999px;
+        background: var(--chip); padding: 2px 9px; border-radius: 999px;
       }
       .zones-actions { display: flex; gap: 9px; }
 
       .zhead, .zrow {
         display: grid;
-        grid-template-columns: 56px 64px 84px 84px 64px 54px minmax(150px, 1fr);
+        grid-template-columns: 150px 64px 80px 104px 54px minmax(150px, 1fr);
         align-items: center; gap: 10px;
       }
       .zhead {
-        font-size: 10.5px; font-weight: 700; letter-spacing: 0.5px; color: var(--label);
+        font-size: 11px; font-weight: 700; letter-spacing: 0.5px; color: var(--label);
         text-transform: uppercase; padding: 0 4px 8px; border-bottom: 1px solid var(--line);
       }
       .zhead .c-center, .zrow .c-center { text-align: center; }
@@ -206,27 +221,59 @@
       .zrow { padding: 11px 4px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
       .zrow:last-child { border-bottom: 0; }
       .zname { display: flex; align-items: center; min-width: 0; }
-      .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .zname-btn {
+        display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+        margin-left: -6px; padding: 3px 6px; border: 0; border-radius: 6px;
+        background: none; color: inherit; font: inherit; cursor: text; text-align: left;
+      }
+      .zname-btn:hover { background: var(--chip); }
+      .nm { font-weight: 600; white-space: nowrap; flex: none; }
+      .zlabel {
+        min-width: 0; color: var(--muted); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis;
+      }
+      .zlabel::before { content: "·"; margin-right: 6px; }
+      .zlabel:empty { display: none; }
+      .zedit { flex: none; color: var(--muted); opacity: 0; }
+      .zname-btn:hover .zedit, .zname-btn:focus-visible .zedit { opacity: 1; }
+      .zname-input {
+        width: 100%; min-width: 0; margin-left: -6px; padding: 3px 6px;
+        border: 1px solid var(--line-2); border-radius: 6px;
+        font: inherit; font-size: 13px; color: var(--ink); background: #fff;
+      }
+      .zname-input:focus { outline: 2px solid var(--ink); outline-offset: 0; }
       .zmonitor { color: var(--muted); font-variant-numeric: tabular-nums; }
+      .nm, .zmonitor { text-transform: uppercase; }
       .zsim { display: flex; align-items: center; }
       .simpct { font-weight: 700; font-variant-numeric: tabular-nums; }
-      .pill { font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; }
+      .pill {
+        font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+        white-space: nowrap;
+      }
+      .pill-idle, .pill-off, .pill-no-capture { color: var(--muted); background: var(--chip); }
       .pill-ok { color: var(--ok); background: var(--ok-bg); }
       .pill-warn { color: var(--warn); background: var(--warn-bg); }
       .pill-frozen { color: var(--frozen); background: var(--frozen-bg); }
       .zactive { display: flex; justify-content: center; }
       .zactions { display: flex; gap: 4px; justify-content: flex-end; }
       .ic {
-        border: none; background: none; color: var(--muted); padding: 5px; border-radius: 6px;
+        border: none; background: none; color: var(--icon-off); padding: 5px; border-radius: 6px;
         display: inline-flex; line-height: 0;
       }
-      .ic:hover { background: var(--soft); color: var(--ink); }
+      .ic:hover { background: var(--chip); color: var(--ink); }
+      .ic.is-on, .ic.is-on:hover { color: var(--ok); }
+      .ic.is-on svg { stroke-width: 2.4; }
+      .ic.del { color: var(--muted); }
+      .ic.is-absent { visibility: hidden; }
       .ic.del:hover { color: var(--frozen); }
+      .zrow.is-off .nm, .zrow.is-off .zmonitor, .zrow.is-off .simpct {
+        color: var(--muted);
+      }
       .ic.tg.warn { position: relative; }
       .ic.tg.warn::after {
         content: "!"; position: absolute; top: -1px; right: -1px;
         min-width: 12px; height: 12px; padding: 0 2px; border-radius: 999px;
-        background: var(--warn-bar); color: #fff;
+        background: var(--warn); color: #fff;
         font-size: 9px; font-weight: 700; line-height: 12px; text-align: center;
       }
       .zempty { padding: 26px 4px; text-align: center; color: var(--muted); font-size: 13px; }
@@ -235,9 +282,18 @@
       .footbar {
         display: flex; align-items: center; justify-content: space-between;
         padding: 11px 20px; background: var(--soft); border-top: 1px solid var(--line);
-        font-size: 12.5px; color: var(--muted);
+        font-size: 12.5px; color: var(--muted); gap: 14px;
+        position: sticky; bottom: 0; margin-top: auto;
       }
-      .foot-right { display: inline-flex; align-items: center; gap: 6px; }
+      .foot-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+      .foot-right { display: inline-flex; align-items: center; gap: 14px; flex: none; }
+      .foot-clock { display: inline-flex; align-items: center; gap: 6px; }
+      .footbar.is-error #footStatus { color: var(--frozen); font-weight: 600; }
+      .foot-dismiss {
+        border: 0; background: none; color: var(--frozen); padding: 3px; border-radius: 5px;
+        display: inline-flex; line-height: 0; flex: none;
+      }
+      .foot-dismiss:hover { background: var(--frozen-bg); }
       svg { display: block; }
     </style>
   </head>
@@ -253,8 +309,9 @@
             <span id="runBadge" class="badge badge-idle"><span class="dot"></span> Stopped</span>
           </div>
           <div class="ver">
-            v<span id="ver">…</span>
+            <span>v<span id="ver">…</span></span>
             <button id="updateBtn" class="update-pill" type="button" hidden></button>
+            <button id="armChip" class="badge arm-chip" type="button" hidden></button>
           </div>
         </div>
       </div>
@@ -268,75 +325,69 @@
     </header>
 
     <section class="card cfg" id="cfg">
-      <div class="cfg-head" id="cfgHeader">
-        <div class="cfg-title">
+      <button class="cfg-head" id="cfgHeader" type="button" aria-expanded="true" aria-controls="cfgBody">
+        <span class="cfg-title">
           <svg class="cfg-gear" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09A1.65 1.65 0 0 0 10 4.6V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <strong>Configuration</strong>
           <span class="cfg-sub">Detection &amp; Telegram</span>
-        </div>
-        <svg id="cfgChevron" class="chevron" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 15 6-6 6 6"/></svg>
-      </div>
+        </span>
+        <svg id="cfgChevron" class="chevron" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
+      </button>
       <div class="cfg-body" id="cfgBody">
         <div class="cfg-grid">
           <div class="col col-detect">
             <div class="col-label">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="var(--accent)"><path d="M12 2c1 4-2 5-2 8a4 4 0 0 0 8 0c0-2-1-3-1-3 2 1 3 4 3 7a8 8 0 1 1-16 0c0-5 5-7 8-12z"/></svg>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c1 4-2 5-2 8a4 4 0 0 0 8 0c0-2-1-3-1-3 2 1 3 4 3 7a8 8 0 1 1-16 0c0-5 5-7 8-12z"/></svg>
               Detection
             </div>
+            <p id="alertHint" class="hint"></p>
             <div class="field field-inline">
-              <label>Consecutive frames</label>
+              <label for="consec">Consecutive frames</label>
               <div class="stepper">
-                <button id="consecMinus" type="button">−</button>
+                <button id="consecMinus" type="button" aria-label="Fewer consecutive frames">−</button>
                 <input id="consec" type="text" inputmode="numeric" value="3" readonly />
-                <button id="consecPlus" type="button">+</button>
+                <button id="consecPlus" type="button" aria-label="More consecutive frames">+</button>
               </div>
             </div>
             <div class="field">
               <div class="field-row">
-                <label for="threshold">Similarity threshold</label>
+                <label for="thrNum">Similarity threshold <span class="unit">(%)</span></label>
                 <div class="valctl">
                   <div class="stepper">
-                    <button id="thrMinus" type="button">−</button>
-                    <input id="thrNum" type="text" inputmode="decimal" />
-                    <button id="thrPlus" type="button">+</button>
+                    <button id="thrMinus" type="button" aria-label="Lower similarity threshold">−</button>
+                    <input id="thrNum" type="text" inputmode="decimal" aria-label="Similarity threshold" />
+                    <button id="thrPlus" type="button" aria-label="Raise similarity threshold">+</button>
                   </div>
-                  <span class="unit">%</span>
                 </div>
               </div>
-              <input type="range" id="threshold" min="0.9" max="1" step="any" value="0.99" />
+              <input type="range" id="threshold" min="0.9" max="1" step="any" value="0.99" hidden />
             </div>
             <div class="field">
               <div class="field-row">
-                <label for="interval">Capture interval</label>
+                <label for="intNum">Capture interval <span class="unit">(s)</span></label>
                 <div class="valctl">
                   <div class="stepper">
-                    <button id="intMinus" type="button">−</button>
-                    <input id="intNum" type="text" inputmode="decimal" />
-                    <button id="intPlus" type="button">+</button>
+                    <button id="intMinus" type="button" aria-label="Lower capture interval">−</button>
+                    <input id="intNum" type="text" inputmode="decimal" aria-label="Capture interval" />
+                    <button id="intPlus" type="button" aria-label="Raise capture interval">+</button>
                   </div>
-                  <span class="unit">s</span>
                 </div>
               </div>
-              <input type="range" id="interval" min="100" max="5000" step="any" value="500" />
+              <input type="range" id="interval" min="100" max="5000" step="any" value="500" hidden />
             </div>
             <div class="field">
               <div class="field-row">
-                <label for="volume">Notification volume</label>
+                <label for="volNum">Notification volume <span class="unit">(%)</span></label>
                 <div class="valctl">
                   <div class="stepper">
-                    <button id="volMinus" type="button">−</button>
-                    <input id="volNum" type="text" inputmode="decimal" />
-                    <button id="volPlus" type="button">+</button>
+                    <button id="volMinus" type="button" aria-label="Lower notification volume">−</button>
+                    <input id="volNum" type="text" inputmode="decimal" aria-label="Notification volume" />
+                    <button id="volPlus" type="button" aria-label="Raise notification volume">+</button>
                   </div>
-                  <span class="unit">%</span>
                 </div>
               </div>
               <input type="range" id="volume" min="0" max="1" step="any" value="1" />
             </div>
-            <button id="resetBtn" class="btn-reset" type="button">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-              Reset to defaults
-            </button>
           </div>
 
           <div class="col col-tg">
@@ -352,11 +403,8 @@
               <label for="tgChat">Chat ID</label>
               <input type="text" id="tgChat" class="text-input" placeholder="123456789" />
             </div>
-            <div class="arm-row">
-              <button id="armBtn" class="btn-outline" type="button">Enable remote typing</button>
-              <span id="armState" class="arm-state muted"></span>
-            </div>
-            <div id="tg" class="tg-status muted"></div>
+            <p class="hint">Create a bot with @BotFather to get the token. The chat ID is the number of your chat or group.</p>
+            <div id="tg" class="tg-status muted" role="status" aria-live="polite"></div>
           </div>
         </div>
       </div>
@@ -370,7 +418,7 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/></svg>
             Show zones
           </button>
-          <button id="screensBtn" class="btn-outline" title="Re-pick which monitor is which stream">
+          <button id="screensBtn" class="btn-outline" title="Nothing is shared yet. Press Start first." disabled>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
             Screens
           </button>
@@ -379,17 +427,28 @@
       <div class="ztable">
         <div class="zhead">
           <span>Zone</span><span>Monitor</span><span>Similarity</span><span>State</span>
-          <span class="c-center">Progress</span><span class="c-center">Active</span><span class="c-right">Actions</span>
+          <span class="c-center">Active</span><span class="c-right">Actions</span>
         </div>
         <div id="zones"></div>
       </div>
     </section>
 
     <footer class="footbar">
-      <span id="footStatus">Idle — select zones to begin</span>
+      <span class="foot-left">
+        <span id="footStatus" role="status" aria-live="polite">Idle — select zones to begin</span>
+        <button id="footDismiss" class="foot-dismiss" type="button" aria-label="Dismiss this message" title="Dismiss" hidden>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </span>
       <span class="foot-right">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        <span id="lastCheck">—</span>
+        <span class="foot-clock">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span id="lastCheck">No check yet</span>
+        </span>
+        <button id="resetBtn" class="btn-reset" type="button" title="Restore the default settings and remove every zone. The Telegram credentials are kept.">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          Reset everything
+        </button>
       </span>
     </footer>
 

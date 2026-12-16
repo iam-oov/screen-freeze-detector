@@ -53,6 +53,11 @@ export function writeRows(
 
 // Drops the "@<bot> " that a write button puts in front of the message. Bot
 // usernames always end in "bot", so an ordinary "@someone ..." reply is kept.
+export function zoneTopicName(code: string, label: string, monitor: number | null): string {
+  if (label) return `${code}-${label}`;
+  return monitor ? `${code}-m${monitor}` : code;
+}
+
 export function stripBotMention(text: string): string {
   return text.replace(/^\s*@\w*bot\s+/i, "").replace(/^(\s*\/\w+)@\w*bot\b/i, "$1");
 }

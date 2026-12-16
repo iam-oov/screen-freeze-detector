@@ -12,6 +12,7 @@ import {
   imageOf,
   inboxFileName,
   withAttachment,
+  zoneTopicName,
   parseCtrlc,
   parseUp,
   parseDown,
@@ -394,4 +395,10 @@ test("unpinTopic: clears the pinned messages of that topic only", async () => {
     method: "unpinAllForumTopicMessages",
     fields: { chat_id: "-1001", message_thread_id: "77" },
   });
+});
+
+test("a named zone's topic uses its name, an unnamed one its monitor", () => {
+  assert.equal(zoneTopicName("z3", "api", 2), "z3-api");
+  assert.equal(zoneTopicName("z3", "", 2), "z3-m2");
+  assert.equal(zoneTopicName("z3", "", null), "z3");
 });

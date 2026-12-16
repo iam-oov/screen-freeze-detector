@@ -8,6 +8,7 @@ export interface ZonePrefs {
   telegramEnabled: boolean;
   photoBbox: Bbox | null;
   topic?: ZoneTopic | null;
+  label?: string;
 }
 
 export interface ZoneTopic {

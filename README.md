@@ -13,8 +13,11 @@ image to Telegram. From Telegram you can answer: what you write is typed into th
 
 - Any number of zones, on any monitor. You draw them over the live desktop, one selector
   per monitor, and can move, resize or delete them.
+- Each zone can have a name (click its code in the table), shown next to the code, on
+  the blinking frame and in Telegram.
 - Each zone shows its monitor, a live similarity value and a traffic-light state: green
-  while it changes, yellow when it stops, red once it counts as frozen.
+  while it changes, yellow when it stops, red once it counts as frozen. A zone that is not
+  being checked says so (`Idle`, `Off` or `No capture`).
 - A blinking frame with the zone's code appears around every frozen zone.
 - Per zone: active switch, sound, Telegram, and a separate capture area for the photo sent
   to Telegram.
@@ -63,9 +66,11 @@ the macOS notes in [`CLAUDE.md`](CLAUDE.md).
 
 - **Share Screen**, once per monitor each time you open the app and press Start. The app
   needs to see the screen to compare captures.
-- **Remote Desktop**, once per app launch, when you press **Enable remote typing** or turn
-  on a zone's Telegram icon. It lets the app click and type into the zones. Accept it with
-  "Allow Remote Interaction" on.
+- **Remote Desktop**, once per app launch, right after the Share Screen dialogs, when a
+  zone you are watching has Telegram on. It lets the app click and type into the zones.
+  Accept it with "Allow Remote Interaction" on. A small **Remote typing** label next to
+  the version shows whether it was granted; if you dismissed the dialog, click that label
+  to be asked again.
 
 ## Telegram remote control (optional)
 
@@ -76,8 +81,8 @@ the macOS notes in [`CLAUDE.md`](CLAUDE.md).
    app and open `https://api.telegram.org/bot<TOKEN>/getUpdates`. The number is in
    `"chat":{"id": ...}`.
 3. Type the token and the chat id in the app's Telegram panel. They are saved for you.
-4. Turn on the Telegram icon of each zone you want alerts for, and press **Enable remote
-   typing**.
+4. Turn on the Telegram icon of each zone you want alerts for. Pressing **Start** then
+   asks for the permission to type your replies.
 
 ### A private chat, or a group with topics
 
@@ -87,8 +92,9 @@ under each alert write that prefix for you (enable the bot's inline mode with `/
 in @BotFather to get them).
 
 **Group with topics.** Better with many zones. The app creates one topic per zone, named
-like `z3-m2` (zone 3, monitor 2). The zone's alerts arrive in its topic, and whatever you
-write in that topic goes to that zone, with no prefix. To set it up:
+like `z3-m2` (zone 3, monitor 2), or `z3-api` once you name the zone "api". The zone's
+alerts arrive in its topic, and whatever you write in that topic goes to that zone, with
+no prefix. To set it up:
 
 1. Create a group and add your bot.
 2. Turn on **Topics** in the group settings.

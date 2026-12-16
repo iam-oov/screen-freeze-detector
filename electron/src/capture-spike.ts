@@ -46,6 +46,7 @@ import {
   pickTarget,
   inboxFileName,
   withAttachment,
+  zoneTopicName,
   type IncomingImage,
   type SendOutcome,
 } from './telegram.ts';
@@ -59,6 +60,21 @@ import {
 } from '../constants.js';
 import { GithubUpdateFeed, offerFrom, type UpdateOffer } from './update.ts';
 import {
+  alertDelayText,
+  armChip,
+  cleanZoneLabel,
+  configStartsCollapsed,
+  type TelegramSetup,
+  ZONE_LABEL_MAX,
+  zoneTag,
+  isLive,
+  rowKind,
+  rowLabel,
+  shouldRequestRemoteTyping,
+  statusLine,
+  type ArmPhase,
+} from './window-state.ts';
+import {
   DiskPreferencesStore,
   type Prefs,
   type PreferencesStore,
@@ -66,12 +82,12 @@ import {
   type ZoneTopic,
 } from './prefs.ts';
 
-const STATE_LABEL = { ok: 'OK', warn: 'Watching', frozen: 'Frozen' } as const;
 const KIND_COLOR = {
   ok: 'var(--ok)',
-  warn: 'var(--warn-bar)',
+  warn: 'var(--warn)',
   frozen: 'var(--frozen)',
 } as const;
+const IS_MAC = navigator.userAgent.includes('Mac');
 
 const DEFAULT_THRESHOLD = DEFAULTS.threshold;
 const DEFAULT_CONSEC = DEFAULTS.consec;
@@ -110,8 +126,8 @@ const tgToken = $('tgToken') as HTMLInputElement;
 const tgChat = $('tgChat') as HTMLInputElement;
 const resetBtn = $('resetBtn') as HTMLButtonElement;
 const tgEl = $('tg');
-const armBtn = $('armBtn') as HTMLButtonElement;
-const armState = $('armState');
+const armChipEl = $('armChip') as HTMLButtonElement;
+const alertHint = $('alertHint');
 const zCount = $('zCount');
 const selectBtn = $('selectBtn') as HTMLButtonElement;
 const selectLbl = $('selectLbl');
@@ -119,6 +135,8 @@ const showBtn = $('showBtn') as HTMLButtonElement;
 const screensBtn = $('screensBtn') as HTMLButtonElement;
 const zonesEl = $('zones');
 const footStatus = $('footStatus');
+const footDismiss = $('footDismiss') as HTMLButtonElement;
+const footbar = footStatus.closest('.footbar') as HTMLElement;
 const lastCheck = $('lastCheck');
 
 const SVG_SOUND =
@@ -144,7 +162,8 @@ interface Zone {
   row: HTMLElement;
   simpct: HTMLElement;
   pill: HTMLElement;
-  progEl: HTMLElement;
+  tgBtn: HTMLButtonElement;
+  label: string;
 }
 const zones: Zone[] = [];
 
@@ -190,7 +209,7 @@ function syncHighlights(): void {
       ? zones
           .filter((z) => z.config.enabled && z.state.isFrozen && !z.state.captureFailed)
           .map((z) => ({
-            name: z.config.name,
+            name: zoneTag(z.config.name, z.label),
             bbox: z.config.bbox,
             bounds: highlightBounds(z.config.bbox),
             shape: highlightShape(z.config.bbox),
@@ -227,6 +246,10 @@ const consec = (): number =>
 const intervalMs = (): number =>
   Math.max(100, Math.round(num(intervalEl, DEFAULT_INTERVAL_MS)));
 const volume = (): number => num(volumeEl, 1);
+
+function paintAlertHint(): void {
+  alertHint.textContent = alertDelayText(consec(), intervalMs());
+}
 
 function paintRange(el: HTMLInputElement): void {
   const min = parseFloat(el.min);
@@ -303,6 +326,7 @@ const numFieldSyncs = [
     step: 0.1,
     decimals: 1,
     apply: () => {
+      paintAlertHint();
       if (timer) {
         clearInterval(timer);
         timer = setInterval(tick, intervalMs());
@@ -323,18 +347,61 @@ const numFieldSyncs = [
 ];
 function syncNumFields(): void {
   for (const s of numFieldSyncs) s();
+  paintAlertHint();
 }
 
 consecMinus.addEventListener('click', () => {
   consecEl.value = String(Math.max(1, consec() - 1));
+  paintAlertHint();
   scheduleSave();
 });
 consecPlus.addEventListener('click', () => {
   consecEl.value = String(consec() + 1);
+  paintAlertHint();
   scheduleSave();
 });
 
-cfgHeader.addEventListener('click', () => cfg.classList.toggle('collapsed'));
+function setConfigCollapsed(collapsed: boolean): void {
+  cfg.classList.toggle('collapsed', collapsed);
+  cfgHeader.setAttribute('aria-expanded', String(!collapsed));
+}
+let configDecided = false;
+let telegramSetup: TelegramSetup = 'pending';
+function decideConfigAtLaunch(): void {
+  if (configDecided || !prefsLoaded) return;
+  const collapsed = configStartsCollapsed(zones.length, telegramSetup);
+  if (collapsed === null) return;
+  configDecided = true;
+  setConfigCollapsed(collapsed);
+}
+function noteTelegramSetup(state: TelegramSetup): void {
+  telegramSetup = state;
+  decideConfigAtLaunch();
+}
+cfgHeader.addEventListener('click', () => {
+  configDecided = true;
+  setConfigCollapsed(!cfg.classList.contains('collapsed'));
+});
+
+let statusIsError = false;
+function showStatus(text: string): void {
+  statusIsError = false;
+  footStatus.textContent = text;
+  footbar.classList.remove('is-error');
+  footDismiss.hidden = true;
+}
+function showError(text: string): void {
+  statusIsError = true;
+  footStatus.textContent = text;
+  footbar.classList.add('is-error');
+  footDismiss.hidden = false;
+}
+function clearError(): void {
+  if (!statusIsError) return;
+  statusIsError = false;
+  refreshCounts();
+}
+footDismiss.addEventListener('click', clearError);
 
 // --- preferences persistence -----------------------------------------------
 // Auto-saved (debounced) to disk via the store, restored on launch. Swap the
@@ -363,6 +430,7 @@ function collectPrefs(): Prefs {
       telegramEnabled: z.config.telegramEnabled,
       photoBbox: z.config.photoBbox,
       topic: z.topic,
+      label: z.label,
     })),
   };
 }
@@ -462,7 +530,11 @@ async function ensureCapture(
   interactive = true,
   needed?: Bbox[],
 ): Promise<ScreenCapturer> {
-  if (!capturer) capturer = new ScreenCapturer();
+  if (!capturer) {
+    capturer = new ScreenCapturer();
+    screensBtn.disabled = false;
+    screensBtn.title = 'Share the monitors again';
+  }
   if (!interactive) return capturer;
   if (ensureCaptureInFlight) return ensureCaptureInFlight;
   ensureCaptureInFlight = acquireMissingDisplays(needed).finally(() => {
@@ -496,8 +568,9 @@ async function acquireMissingDisplays(needed?: Bbox[]): Promise<ScreenCapturer> 
   while (missing().length > 0 && picksLeft-- > 0) {
     const expected = missing()[0];
     if (mustIdentify) {
-      footStatus.textContent =
-        hint + `Share a monitor in the system dialog (${missing().length} left, any order).`;
+      showStatus(
+        hint + `Share a monitor in the system dialog (${missing().length} left, any order).`,
+      );
     }
     let captured;
     try {
@@ -546,20 +619,59 @@ function refreshEmpty(): void {
   }
 }
 
-function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null): void {
+const SVG_PENCIL =
+  '<svg class="zedit" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
+
+function setZoneLabel(z: Zone, label: string): void {
+  if (label === z.label) return;
+  z.label = label;
+  syncTopics();
+  syncHighlights();
+  scheduleSave();
+}
+
+function editZoneLabel(z: Zone, trigger: HTMLButtonElement, repaint: () => void): void {
+  const input = document.createElement('input');
+  input.className = 'zname-input';
+  input.value = z.label;
+  input.maxLength = ZONE_LABEL_MAX;
+  input.placeholder = `Name for ${z.config.name.toUpperCase()}`;
+  input.setAttribute('aria-label', `Name for ${z.config.name.toUpperCase()}`);
+  trigger.hidden = true;
+  trigger.after(input);
+  input.focus();
+  input.select();
+  let finished = false;
+  const finish = (save: boolean, refocus: boolean): void => {
+    if (finished) return;
+    finished = true;
+    if (save) setZoneLabel(z, cleanZoneLabel(input.value));
+    input.remove();
+    trigger.hidden = false;
+    repaint();
+    if (refocus) trigger.focus();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== 'Escape') return;
+    e.preventDefault();
+    finish(e.key === 'Enter', true);
+  });
+  input.addEventListener('blur', () => finish(true, false));
+}
+
+function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null, label = ''): void {
   const state = new ZoneState();
   const [x1, y1, x2, y2] = config.bbox;
 
   const row = document.createElement('div');
   row.className = 'zrow';
   row.innerHTML =
-    '<div class="zname"><span class="nm"></span></div>' +
+    `<div class="zname"><button class="zname-btn" type="button"><span class="nm"></span><span class="zlabel"></span>${SVG_PENCIL}</button></div>` +
     '<span class="zmonitor">—</span>' +
     '<div class="zsim"><span class="simpct">—</span></div>' +
-    '<span class="zstate"><span class="pill pill-ok">OK</span></span>' +
-    '<span class="zprog c-center">—</span>' +
+    '<span class="zstate"><span class="pill pill-idle">Idle</span></span>' +
     '<span class="zactive"><label class="switch sm"><input type="checkbox" class="activeChk" /><span class="slider"></span></label></span>' +
-    `<span class="zactions"><button class="ic snd" title="Sound">${SVG_SOUND}</button><button class="ic tg" title="Send to Telegram on freeze">${SVG_TG}</button><button class="ic cap" title="Set Telegram capture area" style="display:none">${SVG_CAPTURE}</button><button class="ic del" title="Remove">${SVG_TRASH}</button></span>`;
+    `<span class="zactions"><button class="ic snd" type="button">${SVG_SOUND}</button><button class="ic tg" type="button">${SVG_TG}</button><button class="ic cap" type="button">${SVG_CAPTURE}</button><button class="ic del" type="button">${SVG_TRASH}</button></span>`;
 
   const q = <T extends Element>(sel: string): T => row.querySelector(sel) as T;
   const zone: Zone = {
@@ -569,28 +681,53 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null): void {
     row,
     simpct: q<HTMLElement>('.simpct'),
     pill: q<HTMLElement>('.pill'),
-    progEl: q<HTMLElement>('.zprog'),
+    tgBtn: q<HTMLButtonElement>('.tg'),
+    label,
   };
   q<HTMLElement>('.nm').textContent = config.name;
   paintMonitor(zone);
+  const nameBtn = q<HTMLButtonElement>('.zname-btn');
+  const labelEl = q<HTMLElement>('.zlabel');
+  const paintName = (): void => {
+    labelEl.textContent = zone.label;
+    const code = config.name.toUpperCase();
+    const hint = zone.label ? `Rename ${code} (${zone.label})` : `Name ${code}`;
+    nameBtn.title = hint;
+    nameBtn.setAttribute('aria-label', hint);
+  };
+  paintName();
+  nameBtn.addEventListener('click', () => editZoneLabel(zone, nameBtn, paintName));
+
+  const setControl = (el: HTMLElement, label: string, on?: boolean): void => {
+    el.title = label;
+    el.setAttribute('aria-label', label);
+    if (on === undefined) return;
+    el.classList.toggle('is-on', on);
+    el.setAttribute('aria-pressed', String(on));
+  };
 
   const activeChk = q<HTMLInputElement>('.activeChk');
   activeChk.checked = config.enabled;
-  row.style.opacity = config.enabled ? '1' : '0.5';
+  activeChk.setAttribute('aria-label', `Watch ${config.name}`);
   activeChk.addEventListener('change', () => {
     config.enabled = activeChk.checked;
-    row.style.opacity = config.enabled ? '1' : '0.5';
+    paintZone(zone);
     refreshCounts();
     syncHighlights();
-    if (config.enabled) syncTopics();
-    else dropTopicOf(zone);
+    if (config.enabled) {
+      syncTopics();
+      requestRemoteTypingIfNeeded();
+    } else dropTopicOf(zone);
     scheduleSave();
   });
   const snd = q<HTMLButtonElement>('.snd');
   const paintSound = (): void => {
     snd.innerHTML = config.soundEnabled ? SVG_SOUND : SVG_SOUND_OFF;
-    snd.style.color = config.soundEnabled ? 'var(--accent)' : '';
-    snd.style.opacity = config.soundEnabled ? '1' : '0.4';
+    setControl(
+      snd,
+      config.soundEnabled ? 'Sound alert is on. Click to mute.' : 'Sound alert is off. Click to turn on.',
+      config.soundEnabled,
+    );
   };
   paintSound();
   snd.addEventListener('click', () => {
@@ -601,26 +738,27 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null): void {
   const tg = q<HTMLButtonElement>('.tg');
   const cap = q<HTMLButtonElement>('.cap');
   const paintCap = (): void => {
-    cap.style.color = config.photoBbox ? 'var(--accent)' : '';
-    cap.style.opacity = config.photoBbox ? '1' : '0.6';
+    setControl(
+      cap,
+      config.photoBbox
+        ? 'Telegram photo uses its own area. Click to change it.'
+        : 'Telegram photo shows the zone. Click to set another area.',
+      config.photoBbox !== null,
+    );
   };
   const paintTg = (): void => {
-    tg.style.opacity = config.telegramEnabled ? '1' : '0.4';
-    tg.style.color = config.telegramEnabled ? 'var(--accent)' : '';
-    cap.style.display = config.telegramEnabled ? '' : 'none';
+    cap.classList.toggle('is-absent', !config.telegramEnabled);
+    paintArm();
   };
   paintCap();
   paintTg();
   tg.addEventListener('click', () => {
     config.telegramEnabled = !config.telegramEnabled;
     paintTg();
+    refreshCounts();
     if (config.telegramEnabled) {
       notifyAlreadyFrozen(zone);
-      // Opting a zone into Telegram is opting into remote injection (typed
-      // replies, enter, ctrl+c, arrows). Ask the OS for synthetic-input
-      // permission here, on the user's own click, instead of on the first
-      // remote command when nobody is at the machine — see doInjection.
-      void armInjection();
+      requestRemoteTypingIfNeeded();
       syncTopics();
     } else {
       dropTopicOf(zone);
@@ -633,9 +771,9 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null): void {
       scheduleSave();
     }),
   );
-  q<HTMLButtonElement>('.del').addEventListener('click', () =>
-    removeZone(zone),
-  );
+  const del = q<HTMLButtonElement>('.del');
+  setControl(del, `Remove ${config.name}`);
+  del.addEventListener('click', () => removeZone(zone));
 
   const next = zones.findIndex((z) => compareZoneCodes(z.config.name, config.name) > 0);
   if (next < 0) {
@@ -645,6 +783,7 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null): void {
     zonesEl.insertBefore(row, zones[next].row);
     zones.splice(next, 0, zone);
   }
+  paintZone(zone);
   refreshEmpty();
   refreshCounts();
 }
@@ -672,6 +811,7 @@ function restoreZone(zp: ZonePrefs): void {
       zp.photoBbox,
     ),
     zp.topic ?? null,
+    cleanZoneLabel(zp.label ?? ''),
   );
 }
 
@@ -694,11 +834,17 @@ function refreshCounts(): void {
   zCount.textContent = `${activeCount()} active`;
   showBtn.disabled = zones.length === 0;
   toggleBtn.disabled = !running && activeCount() === 0;
-  footStatus.textContent = running
-    ? `Watching ${activeCount()} of ${zones.length} zones`
-    : zones.length
-      ? `Idle — ${zones.length} zones ready`
-      : 'Idle — select zones to begin';
+  paintArm();
+  if (statusIsError) return;
+  showStatus(
+    statusLine({
+      running,
+      active: activeCount(),
+      total: zones.length,
+      remoteTypingWanted: remoteTypingWanted(),
+      phase: armPhase,
+    }),
+  );
 }
 
 // --- monitoring loop -------------------------------------------------------
@@ -712,6 +858,7 @@ function zoneScreenPoint(bbox: Bbox): { x: number; y: number } | null {
 type InjectionResult = {
   ok: boolean;
   armed?: boolean | null;
+  checked?: boolean;
   error?: string;
 };
 
@@ -752,71 +899,115 @@ function sendArrow(
     });
 }
 
-// The OS can take an injection and deliver it nowhere (see doInjection), so
-// never report a bare success: say which of the four things happened. armed is
-// null until the user has enabled remote typing in this launch, and then the
-// app cannot tell whether the keys reached anything.
 function reportInjection(r: InjectionResult, label: string): void {
+  if (r.armed === true) setArmPhase('ready');
   const msg = !r.ok
     ? `✗ ${label} — ${r.error ?? 'injection failed'}`
     : r.armed === false
-      ? `⚠ ${label} — blocked: allow "Remote Interaction" on this machine first`
+      ? `⚠ ${label} — blocked: accept the "Remote Desktop" dialog on the computer first`
       : r.armed === true
         ? `✓ ${label}`
-        : `⚠ ${label} — sent, not verified: remote typing was not enabled on this machine`;
+        : `⚠ ${label} — sent, not verified: remote typing was not allowed on the computer`;
   tgEl.textContent = msg;
   tgNote(msg);
 }
 
-// The OS asks for synthetic-input permission on the first injected key, with a
-// system dialog that needs someone at the machine. The app never raises it on
-// its own: only a click on a Telegram control does (a zone's Telegram icon or
-// the "Enable remote typing" button).
-type ArmState = 'idle' | 'checking' | 'ready' | 'blocked';
-const ARM_TEXT: Record<ArmState, string> = {
-  idle: 'Not enabled: Telegram replies may not reach the zones.',
-  checking: 'Checking… accept the system dialog if it appears.',
-  ready: 'Remote typing is enabled.',
-  blocked: 'Blocked: accept the system "Remote Desktop" dialog.',
-};
 const ARM_RECHECK_MS = 2000;
-const ARM_RECHECK_LIMIT = 150;
+const ARM_DENIALS_LIMIT = 30;
+const ARM_CHIP: Record<'requesting' | 'ready' | 'off', { text: string; cls: string; hint: string }> = {
+  requesting: {
+    text: 'Remote typing · waiting',
+    cls: 'badge-warn',
+    hint: 'Accept the system "Remote Desktop" dialog so Telegram replies can be typed.',
+  },
+  ready: {
+    text: 'Remote typing on',
+    cls: 'badge-ok',
+    hint: 'Replies sent from Telegram are typed into the zones.',
+  },
+  off: {
+    text: 'Remote typing off · Allow',
+    cls: 'badge-warn',
+    hint: 'Alerts are sent, but replies from Telegram cannot be typed. Click to allow it.',
+  },
+};
+let armPhase: ArmPhase = 'untried';
 let arming = false;
 
-function paintArm(state: ArmState): void {
-  armBtn.hidden = state === 'ready';
-  armBtn.disabled = state === 'checking' || state === 'blocked';
-  armState.textContent = ARM_TEXT[state];
+function remoteTypingWanted(): boolean {
+  return (
+    telegram !== null && zones.some((z) => z.config.enabled && z.config.telegramEnabled)
+  );
 }
 
-async function armInjection(): Promise<void> {
-  if (arming) return;
-  arming = true;
-  let last: ArmState = 'checking';
-  paintArm(last);
-  try {
-    for (let attempt = 0; attempt <= ARM_RECHECK_LIMIT; attempt++) {
-      const r: InjectionResult = await window.spike.runInjection({
-        warmup: true,
-        recheck: attempt > 0,
-      });
-      if (r?.armed === true) {
-        last = 'ready';
-        return;
-      }
-      if (r?.armed === false) last = 'blocked';
-      paintArm(last);
-      await new Promise((resolve) => setTimeout(resolve, ARM_RECHECK_MS));
-    }
-    last = 'idle';
-  } finally {
-    arming = false;
-    paintArm(last);
+function paintArm(): void {
+  const chip = armChip(remoteTypingWanted(), armPhase, running);
+  armChipEl.hidden = chip === 'hidden';
+  if (chip !== 'hidden') {
+    const view = ARM_CHIP[chip];
+    armChipEl.className = `badge arm-chip ${view.cls}${chip === 'off' ? ' is-action' : ''}`;
+    armChipEl.innerHTML = `<span class="dot"></span> ${view.text}`;
+    armChipEl.title = view.hint;
+    armChipEl.disabled = chip !== 'off';
+  }
+  for (const z of zones) {
+    const on = z.config.telegramEnabled;
+    const cannotType = on && z.config.enabled && chip === 'off';
+    const label = !on
+      ? 'Telegram is off for this zone. Click to send alerts and accept replies.'
+      : cannotType
+        ? 'Alerts are sent. Replies cannot be typed: remote typing is off.'
+        : 'Telegram is on: alerts are sent and replies are typed here. Click to turn off.';
+    z.tgBtn.classList.toggle('is-on', on);
+    z.tgBtn.classList.toggle('warn', cannotType);
+    z.tgBtn.setAttribute('aria-pressed', String(on));
+    z.tgBtn.setAttribute('aria-label', label);
+    z.tgBtn.title = label;
   }
 }
 
-armBtn.addEventListener('click', () => void armInjection());
-paintArm('idle');
+function setArmPhase(phase: ArmPhase): void {
+  armPhase = phase;
+  refreshCounts();
+}
+
+function nextArmCheck(): Promise<void> {
+  if (document.hasFocus()) {
+    return new Promise((resolve) => setTimeout(resolve, ARM_RECHECK_MS));
+  }
+  return new Promise((resolve) =>
+    window.addEventListener('focus', () => resolve(), { once: true }),
+  );
+}
+
+async function armInjection(): Promise<void> {
+  if (arming || armPhase === 'ready') return;
+  arming = true;
+  setArmPhase('requesting');
+  let armed = false;
+  try {
+    await window.spike.focusApp();
+    let r: InjectionResult = await window.spike.runInjection({ warmup: true });
+    let denials = 0;
+    while (r?.ok && r.armed !== true && denials < ARM_DENIALS_LIMIT) {
+      await nextArmCheck();
+      r = await window.spike.runInjection({ warmup: true, recheck: true });
+      if (r?.checked && r.armed === false) denials++;
+    }
+    armed = r?.armed === true;
+  } finally {
+    arming = false;
+    setArmPhase(armed ? 'ready' : 'off');
+  }
+}
+
+function requestRemoteTypingIfNeeded(): void {
+  if (shouldRequestRemoteTyping(remoteTypingWanted(), armPhase, running)) {
+    void armInjection();
+  }
+}
+
+armChipEl.addEventListener('click', () => void armInjection());
 
 // Run a zone-prefixed Telegram command: resolve the zone, ensure capture, do the
 // action, and report to the UI + chat. Shared by ctrlc / up / enter.
@@ -866,8 +1057,7 @@ function paintMonitor(z: Zone): void {
 }
 
 function zoneLabel(z: Zone): string {
-  const monitor = monitorNumber(z.config.bbox, knownDisplays);
-  return monitor ? `${z.config.name}-m${monitor}` : z.config.name;
+  return zoneTopicName(z.config.name, z.label, monitorNumber(z.config.bbox, knownDisplays));
 }
 
 function ownsTopic(z: Zone): boolean {
@@ -996,24 +1186,25 @@ function notifyAlreadyFrozen(z: Zone): void {
   sendFrozenTelegram(z);
 }
 
+function liveLabel(z: Zone): string {
+  return rowLabel(stateKind(z.state, threshold()), z.state.frozenCount, consec());
+}
+
 function paintZone(z: Zone): void {
   const s = z.state;
-  if (s.captureFailed) {
-    z.simpct.textContent = '—';
-    z.simpct.style.color = '';
-    z.pill.textContent = '—';
-    z.pill.className = 'pill';
-    z.progEl.textContent = '—';
-    return;
-  }
-  const pct = s.similarity * 100;
-  const kind = stateKind(s, threshold());
-  z.simpct.textContent = `${pct.toFixed(1)}%`;
-  z.simpct.style.color = KIND_COLOR[kind];
-  z.pill.textContent = STATE_LABEL[kind];
+  const noStream = !capturer || capturer.frameWidth === 0;
+  const kind = rowKind(
+    z.config.enabled,
+    running,
+    s.captureFailed || noStream,
+    stateKind(s, threshold()),
+  );
+  const live = isLive(kind);
+  z.row.classList.toggle('is-off', kind === 'off');
+  z.simpct.textContent = live ? `${(s.similarity * 100).toFixed(1)}%` : '—';
+  z.simpct.style.color = live ? KIND_COLOR[kind] : '';
+  z.pill.textContent = rowLabel(kind, s.frozenCount, consec());
   z.pill.className = `pill pill-${kind}`;
-  const need = consec();
-  z.progEl.textContent = `${Math.min(s.frozenCount, need)}/${need}`;
 }
 
 function tick(): void {
@@ -1028,7 +1219,7 @@ function tick(): void {
   for (const z of zones) paintZone(z);
   updateAlarm();
   syncHighlights();
-  lastCheck.textContent = new Date().toLocaleTimeString();
+  lastCheck.textContent = `Last check ${new Date().toLocaleTimeString()}`;
   refreshCounts();
 }
 
@@ -1040,11 +1231,13 @@ function setRunning(on: boolean): void {
   toggleBtn.classList.toggle('is-stopped', !on);
   runBadge.className = `badge ${on ? 'badge-ok' : 'badge-idle'}`;
   runBadge.innerHTML = `<span class="dot"></span> ${on ? 'Running' : 'Stopped'}`;
+  zones.forEach(paintZone);
   refreshCounts();
 }
 
-async function startMonitoring(): Promise<void> {
+async function startMonitoring(atTheComputer = true): Promise<void> {
   if (timer || activeCount() === 0) return;
+  clearError();
   try {
     const cap = await ensureCapture(
       true,
@@ -1060,14 +1253,22 @@ async function startMonitoring(): Promise<void> {
     zones.forEach((z) => z.state.reset());
     timer = setInterval(tick, intervalMs());
     setRunning(true);
+    if (cap.frameWidth === 0) {
+      showError('No monitor is shared, so nothing is watched. Press Screens to share one.');
+    }
+    if (atTheComputer) requestRemoteTypingIfNeeded();
   } catch (e) {
-    footStatus.textContent =
-      'Capture failed (grant Screen Recording): ' +
-      (e instanceof Error ? e.message : String(e));
+    const reason = e instanceof Error ? e.message : String(e);
+    showError(
+      IS_MAC
+        ? `Capture failed. Allow Screen Recording for this app in System Settings: ${reason}`
+        : `Capture failed. Press Start again and share a monitor: ${reason}`,
+    );
   }
 }
 
 function stopMonitoring(): void {
+  clearError();
   if (timer) {
     clearInterval(timer);
     timer = null;
@@ -1173,9 +1374,9 @@ screensBtn.addEventListener('click', () => {
   if (!capturer) return;
   capturer.stopAll();
   zones.forEach((z) => z.state.reset()); // stale prevImage/frozenCount would false-freeze
+  clearError();
   void ensureCapture().catch((e) => {
-    footStatus.textContent =
-      'Capture failed: ' + (e instanceof Error ? e.message : String(e));
+    showError('Capture failed: ' + (e instanceof Error ? e.message : String(e)));
   });
 });
 
@@ -1202,7 +1403,7 @@ function sendStatus(): void {
     ? zones
         .map(
           (z) =>
-            `${zoneLabel(z)}  ${z.config.enabled ? STATE_LABEL[stateKind(z.state, threshold())] : 'OFF'}`,
+            `${zoneLabel(z)}  ${z.config.enabled ? liveLabel(z) : 'OFF'}`,
         )
         .join('\n')
     : 'No zones';
@@ -1237,7 +1438,7 @@ async function sendZoneState(code: string): Promise<void> {
     return;
   }
   const state = z.config.enabled
-    ? STATE_LABEL[stateKind(z.state, threshold())]
+    ? liveLabel(z)
     : 'OFF';
   tgEnqueue(() =>
     sendToZone(z, (threadId) => t.sendPhoto(frame, `${zoneLabel(z)} · ${state}`, threadId)),
@@ -1358,8 +1559,14 @@ async function handleReply(text: string): Promise<void> {
       runDefocus();
       return;
     }
-    if (cmd === 'start') await startMonitoring();
-    else if (cmd === 'stop') stopMonitoring();
+    if (cmd === 'start') {
+      await startMonitoring(false);
+      if (running && remoteTypingWanted() && armPhase !== 'ready') {
+        tgNote(
+          'Remote typing is not allowed on the computer yet. Alerts will arrive, but replies cannot be typed until someone allows it there.',
+        );
+      }
+    } else if (cmd === 'stop') stopMonitoring();
     sendStatus(); // reply with the (possibly updated) state
     return;
   }
@@ -1455,13 +1662,16 @@ function applyCreds(token: string, chatId: string): void {
     poller = null;
     forumMode = false;
     setTgBadge('idle', 'Not set');
+    noteTelegramSetup('missing');
   }
+  refreshCounts();
 }
 
 async function verifyCreds(notifier: TelegramNotifier): Promise<void> {
   const r = await notifier.verify();
   if (notifier !== telegram) return; // creds changed during the check — ignore
   forumMode = r.status === 'ok' && r.forum;
+  noteTelegramSetup(r.status === 'ok' ? 'connected' : 'failed');
   if (r.status === 'ok') {
     setTgBadge('ok', r.forum ? 'Connected · topics' : 'Connected');
     syncTopics();
@@ -1487,7 +1697,7 @@ function scheduleCredsSave(): void {
 resetBtn.addEventListener('click', () => {
   if (
     !window.confirm(
-      'Reset all settings to defaults? This removes all watched zones.',
+      'Reset everything? The settings go back to their defaults and every zone is removed, with its Telegram topic. The Telegram credentials are kept.',
     )
   )
     return;
@@ -1552,15 +1762,15 @@ updateBtn.addEventListener('click', async () => {
   if (!window.confirm(question)) return;
   updateBtn.disabled = true;
   updateBtn.textContent = 'Updating…';
-  footStatus.textContent = `Downloading version ${offer.version}…`;
+  showStatus(`Downloading version ${offer.version}…`);
   const result = await window.spike.installUpdate({
     assetUrl: offer.assetUrl,
     sha256: offer.sha256,
   });
   if (result.ok) return;
   showUpdate(offer);
-  footStatus.textContent =
-    result.error === 'cancelled' ? 'Update cancelled.' : `Update failed: ${result.error}`;
+  if (result.error === 'cancelled') showStatus('Update cancelled.');
+  else showError(`Update failed: ${result.error}`);
 });
 
 void checkForUpdate();
@@ -1582,8 +1792,9 @@ setRunning(false);
 void prefsStore.load().then((saved) => {
   if (saved) applyPrefs(saved);
   prefsLoaded = true; // only now do user changes start persisting
+  decideConfigAtLaunch();
 });
 window.addEventListener(
   'error',
-  (e) => (footStatus.textContent = 'JS error: ' + e.message),
+  (e) => showError('Unexpected error: ' + e.message),
 );

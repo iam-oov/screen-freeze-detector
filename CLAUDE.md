@@ -72,6 +72,8 @@ its binary the first time it runs, not at install.
 - `src/domain.ts`: pure domain (see Architecture).
 - `src/capture.ts`: `ScreenCapturer` and the pure geometry helpers.
 - `src/telegram.ts`: `TelegramNotifier`, `TelegramPoller` and the pure message parsing.
+- `src/window-state.ts`: pure decisions of the app window (row state, status line, the
+  remote typing chip).
 - `src/sound.ts` (`WebAudioSound`), `src/prefs.ts` (`DiskPreferencesStore`),
   `src/update.ts` (self-update decisions and the GitHub feed).
 - `constants.js`: tunables (see Constants).
@@ -95,7 +97,7 @@ SOLID. A pure domain with adapters injected by the renderer composition root.
   `screen.getAllDisplays().bounds`. A single monitor is the degenerate case.
 - Pure helpers carry the logic that can be tested without a screen or a network:
   geometry in `capture.ts`, message routing in `telegram.ts`, version comparison in
-  `update.ts`.
+  `update.ts`, what the window shows in `window-state.ts`.
 
 ## Configuration and files on disk
 
@@ -154,10 +156,17 @@ SOLID. A pure domain with adapters injected by the renderer composition root.
   every rectangle has a trash button. Enter on any display confirms all, Esc undoes all.
 - Zones are kept in numeric code order everywhere (`compareZoneCodes`). The table shows the
   monitor of each zone (`monitorNumber`, displays numbered left to right).
+- A zone can carry an optional name, typed by clicking its code in the table. The code
+  stays the zone's identity: Telegram commands and routing use the code only, and the name
+  appears next to it in the table, on the blinking frame and in the topic name.
 - A zone on a display that is not connected is not shown and keeps its bbox untouched.
 
 ### Freeze detection and the on-screen frame
 
+- **A row never claims a state it did not measure.** While stopped a row reads `Idle`, a
+  switched-off zone `Off`, and a zone with no stream `No capture` (`rowKind`). `OK` means
+  the zone was compared on the last check. Errors on the status line stay until dismissed
+  or until the next Start, Stop or Screens.
 - **Freeze actions are edge-triggered.** `FreezeMonitor` notifies Telegram only on the
   not-frozen to frozen transition. The alarm is decoupled: a renderer timer beeps every
   `ALARM_REPEAT_MS` while any zone is frozen. Turning Telegram on for an already frozen
@@ -182,13 +191,21 @@ SOLID. A pure domain with adapters injected by the renderer composition root.
 Every remote action clicks the centre of the zone to focus it, then sends keys. Each step
 below exists because the simpler version failed on Ubuntu 26.04.
 
-- **Permission is only requested on a click.** The first synthetic event of an app launch
+- **Permission is requested as part of Start.** The first synthetic event of an app launch
   raises the system "Remote Desktop" dialog, and events sent before it is accepted are
-  dropped. The app never raises it on its own: it is asked when a zone's Telegram icon is
-  turned on or from the "Enable remote typing" button (`armInjection`). That first probe
-  fails by design, so the renderer rechecks every `ARM_RECHECK_MS` until the grant shows
-  up, pressing Shift only while our own window has focus. Until then a remote action is
-  still attempted and reported as "sent, not verified".
+  dropped. The app asks for it (`armInjection`) when monitoring starts at the computer
+  (button or hotkey) with an active zone that has Telegram on, right after the "Share
+  Screen" dialogs, and when such a zone is turned on while monitoring runs. It never asks
+  at launch, before Start, or on a `start` sent from Telegram: nobody is there to accept,
+  so the chat gets a note instead. That first probe fails by design, so the renderer
+  rechecks every `ARM_RECHECK_MS` while our own window has focus, and on the next focus
+  otherwise, pressing Shift only into our own window. Until the grant shows up a remote
+  action is still attempted and reported as "sent, not verified".
+- **The request has no button of its own.** A chip next to the version shows it only when
+  it applies (`armChip`): nothing while no active zone uses Telegram, "waiting" during the
+  request, "on" once granted. Only a request that failed or was dismissed turns the chip
+  into the retry control, and marks the Telegram icon of the zones that cannot be typed
+  into.
 - **The pointer is moved with an XTEST motion event** (`pointer.js`). nut.js uses
   `XWarpPointer`, which under XWayland changes only the X server's idea of the pointer:
   the click then landed wherever the user had left the mouse. libnut exports no XTEST
@@ -227,7 +244,8 @@ below exists because the simpler version failed on Ubuntu 26.04.
     `✏️ zN` buttons that prefill `@<bot> zN: ` in the input
     (`switch_inline_query_current_chat`); they need the bot's inline mode, and without it
     the message is sent again without that row.
-  - A **group with topics** gets one topic per zone, named `<code>-m<monitor>`. The
+  - A **group with topics** gets one topic per zone, named `<code>-<name>` when the
+    zone has a name and `<code>-m<monitor>` otherwise (`zoneTopicName`). The
     zone's alert and `ss` photo go to its topic; whatever is written in the topic goes to
     that zone (`scopeToZone`), so no prefix is needed and a prefix typed there does not
     redirect. Confirmations go back to the same topic. A forum never guesses the zone
@@ -235,7 +253,7 @@ below exists because the simpler version failed on Ubuntu 26.04.
     refused with a note.
 - **Topics live only while the app runs.** A topic exists while its zone is active and
   has Telegram on. Removing the zone, switching it off, turning its Telegram icon off,
-  "Reset to defaults" or closing the app deletes the topic; the next launch creates it
+  "Reset everything" or closing the app deletes the topic; the next launch creates it
   again. On close `main.js` holds the window (`before-close` / `ready-to-close`, at most
   `CLOSE_GRACE_MS`). A topic that could not be deleted keeps its link in `settings.json`
   and is reused. The Bot API cannot list topics, so an orphan can only be removed by hand.
@@ -297,7 +315,12 @@ in `src/telegram.ts`. Constants used by one module only live in that module.
 
 ## Style
 
-- All UI text is in English. Light theme, pink/red accent (`#f5365c`).
+- All UI text is in English. Light theme.
+- **Red means "needs you".** It is reserved for a frozen zone and for errors. The accent
+  pink (`#f5365c`) is the logo only; a control that is on is drawn in green, one that is
+  off in grey, and Stop is a dark neutral button.
+- Text keeps a contrast of at least 4.5:1 (`--muted` for secondary text); icons at least
+  3:1.
 - No comments by default: clear names and small functions explain the what. Reserve
   comments for a non-obvious why.
 - **Documentation lives in a file-header comment only, never on functions.** One block at
