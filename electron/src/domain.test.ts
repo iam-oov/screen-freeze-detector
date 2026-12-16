@@ -8,6 +8,7 @@ import {
   RMSComparator,
   FreezeMonitor,
   stateKind,
+  compareZoneCodes,
   type Bbox,
   type PixelFrame,
 } from "./domain.ts";
@@ -244,4 +245,14 @@ test("freeze_monitor skips disabled zone", () => {
   assert.equal(sound.plays, 0);
   assert.deepEqual(notifier.sent, []);
   assert.equal(states[0].prevImage, null); // never captured
+});
+
+// "z10" sorts before "z2" as text; zones must read in numeric order.
+test("compareZoneCodes: zones sort by number, not as text", () => {
+  const codes = ["z10", "z2", "z1", "z3"];
+  assert.deepEqual([...codes].sort(compareZoneCodes), ["z1", "z2", "z3", "z10"]);
+});
+
+test("compareZoneCodes: a code without a number goes last, in name order", () => {
+  assert.deepEqual(["front", "z2", "api", "z1"].sort(compareZoneCodes), ["z1", "z2", "api", "front"]);
 });

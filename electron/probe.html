@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pointer probe</title>
+    <style>
+      html, body { margin: 0; width: 100%; height: 100%; background: transparent; }
+    </style>
+  </head>
+  <body>
+    <script>
+      for (const type of ["mouseenter", "mousemove", "mouseover"]) {
+        document.addEventListener(type, () => window.spike.probeArrived(), true);
+      }
+    </script>
+  </body>
+</html>

@@ -11,6 +11,10 @@ module.exports = {
   // Max repeats for the Telegram arrow commands ("z2 up 4" / "z2 down 4"); clamps.
   ARROW_REPEAT_MAX: 5,
   UPDATE_CHECK_MS: 6 * 60 * 60 * 1000,
+  PASTE_SETTLE_MS: 800,
+  FOCUS_SETTLE_MS: 700,
+  KEYS_LAND_MS: 400,
+  CLOSE_GRACE_MS: 4000,
   // Telegram command words: a message equal to one of these (trim + lowercase,
   // leading "/" optional) runs the action. "enter" is a per-zone reply action
   // (injects Enter into the target zone); the rest are standalone app commands

@@ -315,6 +315,12 @@ export function frameOwnsBbox(frame: OverlayFrame, bbox: Bbox): boolean {
   );
 }
 
+export function monitorNumber(bbox: Bbox, displays: OverlayFrame[]): number | null {
+  const ordered = [...displays].sort((a, b) => a.x - b.x || a.y - b.y);
+  const index = ordered.findIndex((d) => frameOwnsBbox(d, bbox));
+  return index < 0 ? null : index + 1;
+}
+
 export const HIGHLIGHT_GUARD = 6;
 export const HIGHLIGHT_RING = 4;
 export const HIGHLIGHT_TAG = 18;

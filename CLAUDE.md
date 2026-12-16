@@ -116,8 +116,22 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
   app catches up once: `notifyAlreadyFrozen`.
 - **nut.js injection** (in `main.js`, over `run-injection`) always clicks the zone center
   first to focus it, then does one of: paste text (via clipboard, so accented/Unicode
-  survives) + Enter; Ctrl+C; Arrow Up/Down ×N; or click-only (just take focus). A 120ms
-  settle after the focus click keeps the first key from being dropped; injections are
+  survives) + Enter; Ctrl+C; Arrow Up/Down ×N; or click-only (just take focus). A `FOCUS_SETTLE_MS`
+  (700ms) settle after the focus click keeps the first key from being dropped (measured: a
+  Ghostty terminal got the focus event and then `\r` 0.7s later); after a paste, Enter
+  waits `PASTE_SETTLE_MS` (800ms) because a terminal program pastes asynchronously: sent
+  sooner, Enter submitted an empty line and the reply showed up afterwards, unsent. The
+  user's previous clipboard is restored only after that Enter. Every key sequence then waits
+  `KEYS_LAND_MS` (400ms) before the injection resolves: synthetic keys reach the target
+  through several hops after nut.js reports them sent, and the renderer focuses our own
+  window (`focusApp`) the moment a typed reply resolves, so the trailing Enter used to
+  land on ourselves and the reply stayed typed but unsent (a bare `enter`, which does not
+  defocus, always worked). The Linux paste chord is the terminal's own (Ctrl+Shift+V). Enter is nut.js
+  `Key.Return`, never `Key.Enter`: `Key.Enter` is the KEYPAD Enter, which a terminal using
+  the kitty keyboard protocol (Ghostty) reports as `CSI 57414 u` instead of `\r`, and
+  Claude Code did not submit on it (measured with a raw-input logger in Ghostty). Ghostty
+  also does not paste on Ctrl+V: it forwards the key and the program reads the clipboard
+  itself, which is why the paste is asynchronous. Injections are
   serialized. Needs macOS Accessibility / Linux X11; the packaged Linux app runs `--no-sandbox`.
   On Ubuntu 26.04+ XWayland routes XTEST through the RemoteDesktop portal, so the first
   injection pops a "Remote Desktop — Allow Remote Interaction" dialog and every event
@@ -135,13 +149,67 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
   libnut exports no XTEST motion call, so `pointer.js` sends that single event through
   libXtst from an inline `python3` helper. The X server cannot tell where the real pointer
   was, so on Linux the pointer is not put back after an injection (macOS still restores
-  it). While the RemoteDesktop grant is still being accepted, moves are dropped but queued
+  it). A single jump to another monitor can stop at the shared edge
+  (seen with an auto-hidden dock there: the click then opened a dock app and the keys
+  went to it), and the X server cannot say where the real pointer is. So before each
+  click `main.js` opens a 24px transparent probe window on the target
+  (`openArrivalProbe`, `probe.html`): only the compositor's real pointer can raise a mouse
+  event in it. `pointer.js` repeats the motion (up to `MAX_HOPS`) until the probe reports
+  the arrival, the probe is destroyed, and only then the click is sent. A pointer that
+  never arrives fails the injection ("the pointer did not reach the zone") instead of
+  clicking elsewhere. This bug looked like "the first Enter is ignored, the second works"
+  and was first misread as a focus problem. While the RemoteDesktop grant is still being accepted, moves are dropped but queued
   clicks land on the resting pointer: one more reason the warmup must spend that first
   attempt.
 - **Defocus = focus our own window.** Dropping input focus off a zone (after a typed reply
   or the `defocus` command, and after `up`/`down`) is `mainWin.focus()` over the `focus-app`
   IPC — there is no configured dead-point. Keep the app window off the watched zones, since
   focusing raises it to the front.
+- **Synthetic-input permission is only requested on a click.** The app never raises the
+  system "Remote Desktop" dialog on its own, not even at launch with Telegram zones
+  restored: it is asked when a zone's Telegram icon is turned on or from the
+  "Enable remote typing" button in the Telegram panel (`armInjection`). That first probe
+  fails by design (the dialog is open), so the renderer rechecks every `ARM_RECHECK_MS`
+  until the grant shows up; a recheck only presses Shift while our own window has focus.
+  Until it is enabled, a remote injection is still attempted and reported as "sent, not
+  verified".
+- **Write buttons show where a reply will go.** Every alert and the `/zones` list carry,
+  under the zone buttons, a row of `✏️ zN` buttons (`writeRows`, telegram.ts) that make
+  Telegram prefill `@<bot> zN: ` in the chat input (`switch_inline_query_current_chat`, the
+  only Bot API button that can write into the input). The poller strips that leading
+  `@<bot>` (`stripBotMention`). They need the bot's inline mode (`/setinline` in
+  @BotFather); without it Telegram rejects the message, so `postWithButtons` retries
+  without that row and the status line says so. An alert is never lost to a missing row.
+- **A forum group gets one topic per zone; the thread is the destination.** When
+  `getChat` says the configured chat `is_forum` (`verify()` -> `forumMode`, badge
+  "Connected · topics"), every Telegram-enabled zone owns a topic named
+  `<code>-m<monitor>` (`zoneLabel`, code first; `monitorNumber` numbers displays left to
+  right). Zones are kept in numeric code order everywhere (`compareZoneCodes`: table,
+  `settings.json`, `/status`, buttons). Telegram itself lists topics by latest activity
+  and the Bot API cannot reorder or pin them; topics are only created highest code first
+  so a fresh list reads z1, z2, z3 from the top. The
+  topic id and name live on the zone and in `settings.json` (`ZonePrefs.topic`). `topicFor`
+  creates the topic on first use and renames it when the zone moves to another monitor;
+  a topic exists only while the app runs and its zone is active with Telegram on
+  (`ownsTopic`): removing the zone, switching it off, turning its Telegram icon off,
+  "Reset to defaults" or closing the app DELETES the topic with its messages; the next
+  launch creates it again. On close, `main.js` holds the window (`before-close` /
+  `ready-to-close`, `CLOSE_GRACE_MS` at most) while the renderer deletes them; a topic that
+  could not be deleted keeps its link and is reused on the next launch (`removeTopic`
+  falls back to closing it when the bot lacks the "Delete messages" right). A zone's
+  alert and `ss` photo go to its topic with no buttons at all: inside the topic, `enter`
+  or any text already goes to that zone. A message written inside a topic is rewritten by `scopeToZone` into the prefixed form the router already
+  parses (`ctrlc` -> `z3 ctrlc`, free text -> `z3: text`), so a prefix typed there never
+  redirects. A forum group never falls back to an implicit zone (`pickTarget`): a
+  message in a topic that no zone owns, or in General without a prefix, is refused with a
+  note. The flat chat's "last tapped, else last frozen zone" fallback once typed a reply
+  written in a stale `z2` topic into `z3`. The Bot API cannot list topics, so a stale one
+  can only be removed by hand; the zone-to-topic link is saved the moment the topic is
+  created, so closing the app right after cannot orphan it. Confirmations go back to the thread the message came from (`replyThread`;
+  the poller awaits each command so that context cannot interleave). A send that answers
+  "message thread not found" recreates the topic once (`sendToZone`). The bot must be a
+  group admin with Manage Topics, which also lets it read every message; in a group every
+  member can command the app. A private chat keeps the flat flow unchanged.
 - **Telegram uses long-polling**, tracks an `offset`, and skips the backlog on start.
 - **macOS permissions**: Screen Recording (for `getDisplayMedia`) and Accessibility (for
   nut.js). The first capture/injection prompts for them.

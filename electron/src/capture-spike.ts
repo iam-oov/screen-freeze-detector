@@ -9,6 +9,7 @@ import {
   ZoneConfig,
   ZoneState,
   stateKind,
+  compareZoneCodes,
   type Bbox,
   type PixelFrame,
 } from './domain.ts';
@@ -23,6 +24,7 @@ import {
   twoDisplayDirection,
   mergeOverlayParts,
   identifyMarker,
+  monitorNumber,
   releaseCaptured,
   highlightBounds,
   highlightShape,
@@ -40,6 +42,9 @@ import {
   parseUp,
   parseDown,
   parseEnter,
+  scopeToZone,
+  pickTarget,
+  type SendOutcome,
 } from './telegram.ts';
 import {
   HOTKEYS,
@@ -55,6 +60,7 @@ import {
   type Prefs,
   type PreferencesStore,
   type ZonePrefs,
+  type ZoneTopic,
 } from './prefs.ts';
 
 const STATE_LABEL = { ok: 'OK', warn: 'Watching', frozen: 'Frozen' } as const;
@@ -101,6 +107,8 @@ const tgToken = $('tgToken') as HTMLInputElement;
 const tgChat = $('tgChat') as HTMLInputElement;
 const resetBtn = $('resetBtn') as HTMLButtonElement;
 const tgEl = $('tg');
+const armBtn = $('armBtn') as HTMLButtonElement;
+const armState = $('armState');
 const zCount = $('zCount');
 const selectBtn = $('selectBtn') as HTMLButtonElement;
 const selectLbl = $('selectLbl');
@@ -129,6 +137,7 @@ const SVG_STOP =
 interface Zone {
   config: ZoneConfig;
   state: ZoneState;
+  topic: ZoneTopic | null;
   row: HTMLElement;
   simpct: HTMLElement;
   pill: HTMLElement;
@@ -350,6 +359,7 @@ function collectPrefs(): Prefs {
       soundEnabled: z.config.soundEnabled,
       telegramEnabled: z.config.telegramEnabled,
       photoBbox: z.config.photoBbox,
+      topic: z.topic,
     })),
   };
 }
@@ -533,7 +543,7 @@ function refreshEmpty(): void {
   }
 }
 
-function mountZone(config: ZoneConfig): void {
+function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null): void {
   const state = new ZoneState();
   const [x1, y1, x2, y2] = config.bbox;
 
@@ -541,7 +551,7 @@ function mountZone(config: ZoneConfig): void {
   row.className = 'zrow';
   row.innerHTML =
     '<div class="zname"><span class="nm"></span></div>' +
-    `<span class="zsize">${x2 - x1}×${y2 - y1}</span>` +
+    '<span class="zmonitor">—</span>' +
     '<div class="zsim"><span class="simpct">—</span></div>' +
     '<span class="zstate"><span class="pill pill-ok">OK</span></span>' +
     '<span class="zprog c-center">—</span>' +
@@ -552,12 +562,14 @@ function mountZone(config: ZoneConfig): void {
   const zone: Zone = {
     config,
     state,
+    topic,
     row,
     simpct: q<HTMLElement>('.simpct'),
     pill: q<HTMLElement>('.pill'),
     progEl: q<HTMLElement>('.zprog'),
   };
   q<HTMLElement>('.nm').textContent = config.name;
+  paintMonitor(zone);
 
   const activeChk = q<HTMLInputElement>('.activeChk');
   activeChk.checked = config.enabled;
@@ -567,6 +579,8 @@ function mountZone(config: ZoneConfig): void {
     row.style.opacity = config.enabled ? '1' : '0.5';
     refreshCounts();
     syncHighlights();
+    if (config.enabled) syncTopics();
+    else dropTopicOf(zone);
     scheduleSave();
   });
   const snd = q<HTMLButtonElement>('.snd');
@@ -601,9 +615,12 @@ function mountZone(config: ZoneConfig): void {
       notifyAlreadyFrozen(zone);
       // Opting a zone into Telegram is opting into remote injection (typed
       // replies, enter, ctrl+c, arrows). Ask the OS for synthetic-input
-      // permission here, with the user at the machine, instead of on the
-      // first remote command when they are not — see doInjection.
+      // permission here, on the user's own click, instead of on the first
+      // remote command when nobody is at the machine — see doInjection.
       void armInjection();
+      syncTopics();
+    } else {
+      dropTopicOf(zone);
     }
     scheduleSave();
   });
@@ -617,8 +634,14 @@ function mountZone(config: ZoneConfig): void {
     removeZone(zone),
   );
 
-  zonesEl.appendChild(row);
-  zones.push(zone);
+  const next = zones.findIndex((z) => compareZoneCodes(z.config.name, config.name) > 0);
+  if (next < 0) {
+    zonesEl.appendChild(row);
+    zones.push(zone);
+  } else {
+    zonesEl.insertBefore(row, zones[next].row);
+    zones.splice(next, 0, zone);
+  }
   refreshEmpty();
   refreshCounts();
 }
@@ -645,10 +668,12 @@ function restoreZone(zp: ZonePrefs): void {
       zp.telegramEnabled,
       zp.photoBbox,
     ),
+    zp.topic ?? null,
   );
 }
 
 function removeZone(zone: Zone): void {
+  dropTopicOf(zone);
   zone.row.remove();
   const i = zones.indexOf(zone);
   if (i >= 0) zones.splice(i, 1);
@@ -725,23 +750,70 @@ function sendArrow(
 }
 
 // The OS can take an injection and deliver it nowhere (see doInjection), so
-// never report a bare success: say which of the three things happened.
+// never report a bare success: say which of the four things happened. armed is
+// null until the user has enabled remote typing in this launch, and then the
+// app cannot tell whether the keys reached anything.
 function reportInjection(r: InjectionResult, label: string): void {
   const msg = !r.ok
     ? `✗ ${label} — ${r.error ?? 'injection failed'}`
     : r.armed === false
       ? `⚠ ${label} — blocked: allow "Remote Interaction" on this machine first`
-      : `✓ ${label}`;
+      : r.armed === true
+        ? `✓ ${label}`
+        : `⚠ ${label} — sent, not verified: remote typing was not enabled on this machine`;
   tgEl.textContent = msg;
   tgNote(msg);
 }
 
-async function armInjection(): Promise<void> {
-  const r: InjectionResult = await window.spike.runInjection({ warmup: true });
-  if (r && r.armed === false)
-    footStatus.textContent =
-      'Remote control blocked — accept the system "Remote Desktop" dialog so Telegram can type into zones.';
+// The OS asks for synthetic-input permission on the first injected key, with a
+// system dialog that needs someone at the machine. The app never raises it on
+// its own: only a click on a Telegram control does (a zone's Telegram icon or
+// the "Enable remote typing" button).
+type ArmState = 'idle' | 'checking' | 'ready' | 'blocked';
+const ARM_TEXT: Record<ArmState, string> = {
+  idle: 'Not enabled: Telegram replies may not reach the zones.',
+  checking: 'Checking… accept the system dialog if it appears.',
+  ready: 'Remote typing is enabled.',
+  blocked: 'Blocked: accept the system "Remote Desktop" dialog.',
+};
+const ARM_RECHECK_MS = 2000;
+const ARM_RECHECK_LIMIT = 150;
+let arming = false;
+
+function paintArm(state: ArmState): void {
+  armBtn.hidden = state === 'ready';
+  armBtn.disabled = state === 'checking' || state === 'blocked';
+  armState.textContent = ARM_TEXT[state];
 }
+
+async function armInjection(): Promise<void> {
+  if (arming) return;
+  arming = true;
+  let last: ArmState = 'checking';
+  paintArm(last);
+  try {
+    for (let attempt = 0; attempt <= ARM_RECHECK_LIMIT; attempt++) {
+      const r: InjectionResult = await window.spike.runInjection({
+        warmup: true,
+        recheck: attempt > 0,
+      });
+      if (r?.armed === true) {
+        last = 'ready';
+        return;
+      }
+      if (r?.armed === false) last = 'blocked';
+      paintArm(last);
+      await new Promise((resolve) => setTimeout(resolve, ARM_RECHECK_MS));
+    }
+    last = 'idle';
+  } finally {
+    arming = false;
+    paintArm(last);
+  }
+}
+
+armBtn.addEventListener('click', () => void armInjection());
+paintArm('idle');
 
 // Run a zone-prefixed Telegram command: resolve the zone, ensure capture, do the
 // action, and report to the UI + chat. Shared by ctrlc / up / enter.
@@ -772,12 +844,99 @@ let tgQueue: Promise<unknown> = Promise.resolve();
 function tgEnqueue(fn: () => Promise<unknown>): void {
   tgQueue = tgQueue.then(fn).catch(() => {});
 }
-function tgNote(text: string): void {
+function tgNote(text: string, threadId: number | undefined = replyThread): void {
   const t = telegram;
-  if (t) tgEnqueue(() => t.sendNote(text));
+  if (t) tgEnqueue(() => t.sendNote(text, threadId));
 }
 
-let freezeBatch: { frame: PixelFrame; name: string }[] | null = null;
+// In a forum group every active, Telegram-enabled zone owns a topic named after its
+// code and monitor ("z3-m2", code first so a list reads in zone order). forumMode is false for a flat chat, and then no
+// thread is ever used and everything below is a no-op.
+let forumMode = false;
+let replyThread: number | undefined;
+let knownDisplays: DisplayInfo[] = [];
+
+function paintMonitor(z: Zone): void {
+  const cell = z.row.querySelector('.zmonitor');
+  const monitor = monitorNumber(z.config.bbox, knownDisplays);
+  if (cell) cell.textContent = monitor ? `m${monitor}` : '—';
+}
+
+function zoneLabel(z: Zone): string {
+  const monitor = monitorNumber(z.config.bbox, knownDisplays);
+  return monitor ? `${z.config.name}-m${monitor}` : z.config.name;
+}
+
+function ownsTopic(z: Zone): boolean {
+  return z.config.enabled && z.config.telegramEnabled;
+}
+
+async function topicFor(z: Zone): Promise<number | undefined> {
+  const t = telegram;
+  if (!t || !forumMode || !ownsTopic(z)) return undefined;
+  const name = zoneLabel(z);
+  if (!z.topic) {
+    const id = await t.createTopic(name);
+    if (id === null) return undefined;
+    z.topic = { id, name };
+    await prefsStore.save(collectPrefs());
+  } else if (z.topic.name !== name && (await t.renameTopic(z.topic.id, name))) {
+    z.topic = { id: z.topic.id, name };
+    scheduleSave();
+  }
+  return z.topic.id;
+}
+
+async function sendToZone(
+  z: Zone,
+  send: (threadId?: number) => Promise<SendOutcome>,
+): Promise<void> {
+  const threadId = await topicFor(z);
+  if ((await send(threadId)) !== 'no-topic') return;
+  z.topic = null;
+  const recreated = await topicFor(z);
+  if (recreated !== undefined) await send(recreated);
+}
+
+function syncTopics(): void {
+  if (!forumMode) return;
+  tgEnqueue(async () => {
+    knownDisplays = (await window.spike.getDisplays()).displays;
+    zones.forEach(paintMonitor);
+    for (const z of [...zones].reverse()) await topicFor(z);
+  });
+}
+
+// Topics live only while the app runs: closing it deletes them and the next
+// launch creates them again. A topic that could not be deleted (offline) keeps
+// its link, so the next launch reuses it instead of leaving an orphan.
+async function dropAllTopics(): Promise<void> {
+  const t = telegram;
+  if (!t || !forumMode) return;
+  await new Promise<void>((done) => {
+    tgEnqueue(async () => {
+      for (const z of zones) {
+        if (z.topic && (await t.removeTopic(z.topic.id))) z.topic = null;
+      }
+      await prefsStore.save(collectPrefs());
+      done();
+    });
+  });
+}
+
+window.spike.onBeforeClose(() => {
+  void dropAllTopics().finally(() => window.spike.readyToClose());
+});
+
+function dropTopicOf(z: Zone): void {
+  const t = telegram;
+  const topic = z.topic;
+  if (!t || !forumMode || !topic) return;
+  z.topic = null;
+  tgEnqueue(() => t.removeTopic(topic.id));
+}
+
+let freezeBatch: { frame: PixelFrame; zone: Zone }[] | null = null;
 
 function sendFrozenTelegram(z: Zone): void {
   const tg = telegram;
@@ -788,13 +947,21 @@ function sendFrozenTelegram(z: Zone): void {
   } catch {
     return;
   }
+  if (forumMode) {
+    tgEnqueue(() =>
+      sendToZone(z, (threadId) =>
+        tg.sendFrozen(frame, zoneLabel(z), [], threadId),
+      ),
+    );
+    return;
+  }
   if (freezeBatch) {
-    freezeBatch.push({ frame, name: z.config.name });
+    freezeBatch.push({ frame, zone: z });
     return;
   }
   // Microtask, not sync: lets checkZones' mid-loop notifyFrozen calls settle
   // every zone's state first, so all messages share one button set.
-  freezeBatch = [{ frame, name: z.config.name }];
+  freezeBatch = [{ frame, zone: z }];
   queueMicrotask(() => {
     const events = freezeBatch ?? [];
     freezeBatch = null;
@@ -802,7 +969,7 @@ function sendFrozenTelegram(z: Zone): void {
       .filter((zz) => zz.state.isFrozen && zz.config.telegramEnabled)
       .map((zz) => zz.config.name);
     for (const ev of events)
-      tgEnqueue(() => tg.sendFrozen(ev.frame, ev.name, codes));
+      tgEnqueue(() => tg.sendFrozen(ev.frame, zoneLabel(ev.zone), codes));
   });
 }
 
@@ -940,9 +1107,8 @@ function bboxEq(a: Bbox, b: Bbox): boolean {
 function updateZoneBbox(z: Zone, bbox: Bbox): void {
   z.config.bbox = bbox;
   z.state.reset();
-  const [x1, y1, x2, y2] = bbox;
-  const size = z.row.querySelector('.zsize');
-  if (size) size.textContent = `${x2 - x1}×${y2 - y1}`;
+  paintMonitor(z);
+  syncTopics();
   scheduleSave();
 }
 
@@ -1027,11 +1193,12 @@ function sendStatus(): void {
     ? zones
         .map(
           (z) =>
-            `${z.config.name}  ${z.config.enabled ? STATE_LABEL[stateKind(z.state, threshold())] : 'OFF'}`,
+            `${zoneLabel(z)}  ${z.config.enabled ? STATE_LABEL[stateKind(z.state, threshold())] : 'OFF'}`,
         )
         .join('\n')
     : 'No zones';
-  tgEnqueue(() => t.sendText(`${header}\n${zoneLines}`));
+  const threadId = replyThread;
+  tgEnqueue(() => t.sendText(`${header}\n${zoneLines}`, threadId));
 }
 
 async function sendZoneState(code: string): Promise<void> {
@@ -1063,7 +1230,9 @@ async function sendZoneState(code: string): Promise<void> {
   const state = z.config.enabled
     ? STATE_LABEL[stateKind(z.state, threshold())]
     : 'OFF';
-  tgEnqueue(() => t.sendPhoto(frame, `${code} · ${state}`));
+  tgEnqueue(() =>
+    sendToZone(z, (threadId) => t.sendPhoto(frame, `${zoneLabel(z)} · ${state}`, threadId)),
+  );
 }
 
 function sendHelp(): void {
@@ -1083,8 +1252,12 @@ function sendHelp(): void {
     'z1: ctrlc  send Ctrl+C',
     'z1: up [n] Arrow Up (n times)',
     'z1: down [n] Arrow Down (n times)',
+    '',
+    'In a group with topics, write inside a',
+    'zone topic and drop the "z1:" prefix.',
   ];
-  tgEnqueue(() => t.sendText(lines.join('\n')));
+  const threadId = replyThread;
+  tgEnqueue(() => t.sendText(lines.join('\n'), threadId));
 }
 
 function sendZoneButtons(): void {
@@ -1095,7 +1268,8 @@ function sendZoneButtons(): void {
     tgNote('No zones');
     return;
   }
-  tgEnqueue(() => t.sendButtons('Tap a zone for its current state:', codes, 'ss:'));
+  const threadId = replyThread;
+  tgEnqueue(() => t.sendButtons('Tap a zone for its current state:', codes, 'ss:', threadId));
 }
 
 async function runDefocus(): Promise<void> {
@@ -1104,6 +1278,20 @@ async function runDefocus(): Promise<void> {
     tgNote('✓ Defocus');
   } catch (e) {
     tgNote('Defocus failed: ' + (e instanceof Error ? e.message : String(e)));
+  }
+}
+
+const CHAT_COMMANDS = Object.keys(TELEGRAM_COMMANDS).filter((word) => word !== 'enter');
+
+// A message written inside a zone's topic is addressed to that zone; replies
+// and confirmations for it go back to the same topic.
+async function onTelegramMessage(text: string, threadId?: number): Promise<void> {
+  const owner = threadId === undefined ? undefined : zones.find((z) => z.topic?.id === threadId);
+  replyThread = threadId;
+  try {
+    await handleReply(owner ? scopeToZone(text, owner.config.name, CHAT_COMMANDS) : text);
+  } finally {
+    replyThread = undefined;
   }
 }
 
@@ -1166,15 +1354,17 @@ async function handleReply(text: string): Promise<void> {
     text,
     zones.map((z) => z.config.name),
   );
-  const targetZone =
-    zoneByName(zone) ??
-    zoneByName(selectedZoneName) ??
-    (lastFrozenBbox
-      ? (zones.find((z) => bboxEq(z.config.bbox, lastFrozenBbox)) ?? null)
-      : null);
-  const target = targetZone?.config.bbox ?? lastFrozenBbox;
+  const lastFrozen = lastFrozenBbox
+    ? (zones.find((z) => bboxEq(z.config.bbox, lastFrozenBbox))?.config.name ?? null)
+    : null;
+  const targetZone = zoneByName(
+    pickTarget(zone, [zoneByName(selectedZoneName)?.config.name ?? null, lastFrozen], forumMode),
+  );
+  const target = targetZone?.config.bbox ?? (forumMode ? null : lastFrozenBbox);
   if (!target || !capturer || capturer.frameWidth === 0) {
-    const msg = 'No target zone — tap a zone first, or reply "z2: <text>"';
+    const msg = forumMode
+      ? 'Not sent: this is not the topic of a zone. Write inside a zone topic, or use "z2: <text>".'
+      : 'No target zone — tap a zone first, or reply "z2: <text>"';
     tgEl.textContent = msg;
     tgNote(msg);
     return;
@@ -1203,7 +1393,7 @@ function onZoneCallback(data: string): string {
   const z = zoneByName(data);
   if (!z || !capturer || capturer.frameWidth === 0) return 'Unknown zone';
   selectedZoneName = data;
-  void injectInto(z.config.bbox, '').then(() => tgNote(`✓ Enter → ${data}`));
+  void injectInto(z.config.bbox, '').then(() => tgNote(`✓ Enter → ${data}`, z.topic?.id));
   return `Enter → ${data} · reply to type`;
 }
 
@@ -1215,13 +1405,14 @@ function applyCreds(token: string, chatId: string): void {
       chatId,
       (s: string) => (tgEl.textContent = s),
     );
-    poller = new TelegramPoller(token, chatId, handleReply, onZoneCallback);
+    poller = new TelegramPoller(token, chatId, onTelegramMessage, onZoneCallback);
     poller.start(); // remote control is on whenever creds are set
     setTgBadge('checking', 'Checking…');
     void verifyCreds(telegram);
   } else {
     telegram = null;
     poller = null;
+    forumMode = false;
     setTgBadge('idle', 'Not set');
   }
 }
@@ -1229,8 +1420,11 @@ function applyCreds(token: string, chatId: string): void {
 async function verifyCreds(notifier: TelegramNotifier): Promise<void> {
   const r = await notifier.verify();
   if (notifier !== telegram) return; // creds changed during the check — ignore
-  if (r.status === 'ok') setTgBadge('ok', 'Connected');
-  else if (r.status === 'bad-token') setTgBadge('error', 'Bad token');
+  forumMode = r.status === 'ok' && r.forum;
+  if (r.status === 'ok') {
+    setTgBadge('ok', r.forum ? 'Connected · topics' : 'Connected');
+    syncTopics();
+  } else if (r.status === 'bad-token') setTgBadge('error', 'Bad token');
   else if (r.status === 'bad-chat') setTgBadge('error', 'Bad chat ID');
   else setTgBadge('error', 'Offline');
 }
@@ -1257,7 +1451,10 @@ resetBtn.addEventListener('click', () => {
   )
     return;
   stopMonitoring();
-  for (const z of zones) z.row.remove();
+  for (const z of zones) {
+    dropTopicOf(z);
+    z.row.remove();
+  }
   zones.length = 0;
   thresholdEl.value = String(DEFAULT_THRESHOLD);
   intervalEl.value = String(DEFAULT_INTERVAL_MS);
@@ -1271,6 +1468,12 @@ resetBtn.addEventListener('click', () => {
 
 // --- init ------------------------------------------------------------------
 window.spike.getVersion().then((v: string) => (verEl.textContent = v));
+void window.spike
+  .getDisplays()
+  .then((r: { displays: DisplayInfo[] }) => {
+    knownDisplays = r.displays;
+    zones.forEach(paintMonitor);
+  });
 
 let updateOffer: UpdateOffer | null = null;
 let updateInstallable = false;
@@ -1338,10 +1541,6 @@ setRunning(false);
 void prefsStore.load().then((saved) => {
   if (saved) applyPrefs(saved);
   prefsLoaded = true; // only now do user changes start persisting
-  // A zone restored with Telegram already on never runs the toggle handler,
-  // so arm here too: otherwise the first remote command of the launch is the
-  // one that spends the OS permission prompt, and is lost.
-  if (zones.some((z) => z.config.telegramEnabled)) void armInjection();
 });
 window.addEventListener(
   'error',

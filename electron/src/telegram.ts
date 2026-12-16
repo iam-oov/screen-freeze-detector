@@ -1,8 +1,16 @@
 // Telegram adapters. fetch + FormData talk to the Bot API directly from the
 // renderer (which can fetch api.telegram.org and has canvas to encode PNGs).
+//
+// Two shapes of chat are supported. A private chat is one flat stream: replies
+// are routed by a "zN:" prefix. A forum group (a supergroup with Topics) gets
+// one topic per zone: a zone's alerts go to its topic, and whatever is written
+// in a topic goes to that zone, so the thread is the destination. Every send
+// takes an optional threadId for that; without it the message lands in the
+// chat itself (the group's General topic).
 import type { PixelFrame } from "./domain.ts";
 
 const API = "https://api.telegram.org";
+const INLINE_HINT = " · no ✏️ buttons: send /setinline to @BotFather";
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -22,6 +30,64 @@ export function buttonRows(
   }
   return rows;
 }
+
+// One "write to this zone" button per code. Tapping it makes Telegram put
+// "@<bot> <code>: " in the chat's input box, so the destination of a reply is
+// visible before it is sent. This is the only Bot API button that can prefill
+// the input, it always adds the bot's @username, and it needs the bot's inline
+// mode (/setinline in @BotFather).
+export function writeRows(
+  codes: string[],
+): { text: string; switch_inline_query_current_chat: string }[][] {
+  const PER_ROW = 4;
+  const rows: { text: string; switch_inline_query_current_chat: string }[][] = [];
+  for (let i = 0; i < codes.length; i += PER_ROW) {
+    rows.push(
+      codes
+        .slice(i, i + PER_ROW)
+        .map((c) => ({ text: `✏️ ${c}`, switch_inline_query_current_chat: `${c}: ` })),
+    );
+  }
+  return rows;
+}
+
+// Drops the "@<bot> " that a write button puts in front of the message. Bot
+// usernames always end in "bot", so an ordinary "@someone ..." reply is kept.
+export function stripBotMention(text: string): string {
+  return text.replace(/^\s*@\w*bot\s+/i, "").replace(/^(\s*\/\w+)@\w*bot\b/i, "$1");
+}
+
+// Rewrites a message written inside a zone's topic into the zone-prefixed form
+// the router already understands, so the topic alone decides the destination:
+// "ctrlc" -> "z3 ctrlc", "up 2" -> "z3 up 2", "ss" -> "ss z3", free text ->
+// "z3: text". Chat-wide commands (status, start, ...) pass through untouched.
+export function scopeToZone(text: string, zone: string, chatCommands: string[]): string {
+  const trimmed = text.trim();
+  const bare = trimmed.replace(/^\//, "").toLowerCase();
+  if (chatCommands.includes(bare)) return trimmed;
+  if (bare === "ss") return `ss ${zone}`;
+  if (/^ss\s+\S+$/.test(bare)) return trimmed;
+  if (bare === "enter" || bare === "ctrlc" || /^(up|down)(\s+\d+)?$/.test(bare)) {
+    return `${zone} ${bare}`;
+  }
+  return `${zone}: ${text}`;
+}
+
+// Which zone a reply goes to. A flat chat may fall back to an implicit zone
+// (the last one tapped, then the last one frozen). A forum group never does:
+// there the topic or an explicit "zN:" prefix is the only way to address a
+// zone, so a message in a topic no zone owns is refused instead of guessed.
+export function pickTarget(
+  explicit: string | null,
+  implicit: (string | null)[],
+  forum: boolean,
+): string | null {
+  if (explicit) return explicit;
+  if (forum) return null;
+  return implicit.find((code) => code !== null) ?? null;
+}
+
+export type SendOutcome = "sent" | "no-topic" | "failed";
 
 // Resolve a chat reply to a target zone code. "z2: hi" -> { zone: "z2", message:
 // "hi" } when "z2" is a known code (case-insensitive); otherwise { zone: null,
@@ -106,9 +172,10 @@ export class TelegramNotifier {
   }
 
   // Validate the creds in one silent call (no message sent): getChat checks the
-  // token AND that the chat_id is reachable by the bot.
+  // token AND that the chat_id is reachable by the bot, and tells whether the
+  // chat is a forum group (one topic per zone) or a flat chat.
   async verify(): Promise<
-    | { status: "ok" }
+    | { status: "ok"; forum: boolean }
     | { status: "bad-token" }
     | { status: "bad-chat" }
     | { status: "offline"; error: string }
@@ -118,74 +185,183 @@ export class TelegramNotifier {
         `${API}/bot${this.token}/getChat?chat_id=${encodeURIComponent(this.chatId)}`,
       );
       const data = await res.json();
-      if (data.ok) return { status: "ok" };
+      if (data.ok) return { status: "ok", forum: data.result?.is_forum === true };
       return { status: data.error_code === 401 ? "bad-token" : "bad-chat" };
     } catch (e) {
       return { status: "offline", error: e instanceof Error ? e.message : String(e) };
     }
   }
 
-  async sendPhoto(frame: PixelFrame, caption: string, replyMarkup?: object): Promise<void> {
-    if (!this.configured()) return;
+  private form(threadId?: number): FormData {
+    const form = new FormData();
+    form.append("chat_id", this.chatId);
+    if (threadId !== undefined) form.append("message_thread_id", String(threadId));
+    return form;
+  }
+
+  private post(method: string, form: FormData): Promise<Response> {
+    return fetch(`${API}/bot${this.token}/${method}`, { method: "POST", body: form });
+  }
+
+  // A topic deleted in Telegram answers "message thread not found": that is
+  // the one failure worth telling apart, because the caller can recreate it.
+  private async outcome(res: Response, threadId?: number): Promise<SendOutcome> {
+    if (res.ok) return "sent";
+    if (threadId === undefined) return "failed";
+    const data = await res.json().catch(() => null);
+    return /thread/i.test(String(data?.description ?? "")) ? "no-topic" : "failed";
+  }
+
+  async sendPhoto(frame: PixelFrame, caption: string, threadId?: number): Promise<SendOutcome> {
+    if (!this.configured()) return "failed";
     try {
       const blob = await pixelFrameToPngBlob(frame);
-      const form = new FormData();
-      form.append("chat_id", this.chatId);
+      const form = this.form(threadId);
       form.append("caption", caption);
       form.append("photo", blob, "zone.png");
-      if (replyMarkup) form.append("reply_markup", JSON.stringify(replyMarkup));
-      const res = await fetch(`${API}/bot${this.token}/sendPhoto`, { method: "POST", body: form });
+      const res = await this.post("sendPhoto", form);
       this.onStatus(res.ok ? `sent (${caption})` : `sendPhoto failed: HTTP ${res.status}`);
+      return this.outcome(res, threadId);
     } catch (e) {
       this.onStatus("send error: " + (e instanceof Error ? e.message : String(e)));
+      return "failed";
     }
   }
 
-  // Combined freeze message: zone photo + caption + a button per frozen,
-  // telegram-enabled zone (tapping one sends Enter to that zone).
-  sendFrozen(frame: PixelFrame, zoneName: string, codes: string[]): Promise<void> {
-    const markup = codes.length ? { inline_keyboard: buttonRows(codes) } : undefined;
-    return this.sendPhoto(frame, `Frozen: ${zoneName}`, markup);
+  // Posts a message with the zone buttons. In a flat chat it also carries the
+  // write buttons; Telegram rejects the whole message when the bot's inline
+  // mode is off, and an alert must never be lost to that, so a refusal is
+  // retried without the write row. Inside a topic the thread already says
+  // where a reply goes, so no write row is sent.
+  private async postWithButtons(
+    method: string,
+    fill: (form: FormData) => void,
+    codes: string[],
+    prefix: string,
+    threadId?: number,
+  ): Promise<{ res: Response; writeButtons: boolean }> {
+    const send = (rows: object[][]): Promise<Response> => {
+      const form = this.form(threadId);
+      fill(form);
+      if (rows.length) form.append("reply_markup", JSON.stringify({ inline_keyboard: rows }));
+      return this.post(method, form);
+    };
+    const plain = buttonRows(codes, prefix);
+    if (threadId !== undefined || !codes.length) return { res: await send(plain), writeButtons: true };
+    const res = await send([...plain, ...writeRows(codes)]);
+    if (res.ok) return { res, writeButtons: true };
+    return { res: await send(plain), writeButtons: false };
+  }
+
+  // Freeze alert: zone photo + caption + a button per code (tapping one sends
+  // Enter to that zone).
+  async sendFrozen(
+    frame: PixelFrame,
+    label: string,
+    codes: string[],
+    threadId?: number,
+  ): Promise<SendOutcome> {
+    if (!this.configured()) return "failed";
+    const caption = `Frozen: ${label}`;
+    try {
+      const blob = await pixelFrameToPngBlob(frame);
+      const { res, writeButtons } = await this.postWithButtons(
+        "sendPhoto",
+        (form) => {
+          form.append("caption", caption);
+          form.append("photo", blob, "zone.png");
+        },
+        codes,
+        "",
+        threadId,
+      );
+      const hint = writeButtons ? "" : INLINE_HINT;
+      this.onStatus(res.ok ? `sent (${caption})${hint}` : `sendPhoto failed: HTTP ${res.status}`);
+      return this.outcome(res, threadId);
+    } catch (e) {
+      this.onStatus("send error: " + (e instanceof Error ? e.message : String(e)));
+      return "failed";
+    }
   }
 
   // A text message with one inline button per code (callback_data = prefix+code).
-  async sendButtons(text: string, codes: string[], prefix = ""): Promise<void> {
+  async sendButtons(text: string, codes: string[], prefix = "", threadId?: number): Promise<void> {
     if (!this.configured() || !codes.length) return;
     try {
-      const form = new FormData();
-      form.append("chat_id", this.chatId);
-      form.append("text", text);
-      form.append("reply_markup", JSON.stringify({ inline_keyboard: buttonRows(codes, prefix) }));
-      await fetch(`${API}/bot${this.token}/sendMessage`, { method: "POST", body: form });
+      const { res, writeButtons } = await this.postWithButtons(
+        "sendMessage",
+        (form) => form.append("text", text),
+        codes,
+        prefix,
+        threadId,
+      );
+      if (res.ok && !writeButtons) this.onStatus(`sent${INLINE_HINT}`);
     } catch {
       /* best effort */
     }
   }
 
   // A short italic note back to the chat (e.g. action confirmations).
-  sendNote(text: string): Promise<void> {
+  sendNote(text: string, threadId?: number): Promise<void> {
     if (!this.configured()) return Promise.resolve();
-    return this.sendMessageHtml(`<i>${escapeHtml(text)}</i>`);
+    return this.sendMessageHtml(`<i>${escapeHtml(text)}</i>`, threadId);
   }
 
   // A monospaced block back to the chat (e.g. the zones summary) so columns align.
-  sendText(text: string): Promise<void> {
+  sendText(text: string, threadId?: number): Promise<void> {
     if (!this.configured()) return Promise.resolve();
-    return this.sendMessageHtml(`<pre>${escapeHtml(text)}</pre>`);
+    return this.sendMessageHtml(`<pre>${escapeHtml(text)}</pre>`, threadId);
   }
 
-  private async sendMessageHtml(html: string): Promise<void> {
+  private async sendMessageHtml(html: string, threadId?: number): Promise<void> {
     try {
-      const form = new FormData();
-      form.append("chat_id", this.chatId);
+      const form = this.form(threadId);
       form.append("text", html);
       form.append("parse_mode", "HTML");
-      await fetch(`${API}/bot${this.token}/sendMessage`, { method: "POST", body: form });
+      await this.post("sendMessage", form);
     } catch {
       /* best effort */
     }
   }
 
+  // Creating topics needs the bot to be an admin of the group with the
+  // "Manage Topics" right; without it this answers null and says why.
+  async createTopic(name: string): Promise<number | null> {
+    try {
+      const form = this.form();
+      form.append("name", name);
+      const data = await (await this.post("createForumTopic", form)).json();
+      if (data.ok) return data.result.message_thread_id as number;
+      this.onStatus(`cannot create topic "${name}": make the bot an admin with Manage Topics`);
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async renameTopic(threadId: number, name: string): Promise<boolean> {
+    try {
+      const form = this.form(threadId);
+      form.append("name", name);
+      return (await this.post("editForumTopic", form)).ok;
+    } catch {
+      return false;
+    }
+  }
+
+  // Deleting a topic removes its messages for good and needs the bot's "Delete
+  // messages" admin right; without it the topic is closed instead, so it at
+  // least stops looking like a live zone. Answers whether the topic is gone.
+  async removeTopic(threadId: number): Promise<boolean> {
+    try {
+      if ((await this.post("deleteForumTopic", this.form(threadId))).ok) return true;
+      this.onStatus('topic closed, not deleted: give the bot the "Delete messages" right');
+      await this.post("closeForumTopic", this.form(threadId));
+      return false;
+    } catch {
+      return false;
+    }
+  }
 }
 
 export interface CommandSource {
@@ -196,7 +372,7 @@ export interface CommandSource {
 export class TelegramPoller implements CommandSource {
   private token: string;
   private chatId: string;
-  private onCommand: (text: string) => void;
+  private onCommand: (text: string, threadId?: number) => void | Promise<void>;
   private onCallback: (code: string) => string | void;
   private running = false;
   private offset: number | null = null;
@@ -204,7 +380,7 @@ export class TelegramPoller implements CommandSource {
   constructor(
     token: string,
     chatId: string,
-    onCommand: (text: string) => void,
+    onCommand: (text: string, threadId?: number) => void | Promise<void>,
     onCallback: (code: string) => string | void = () => {},
   ) {
     this.token = token;
@@ -234,9 +410,9 @@ export class TelegramPoller implements CommandSource {
       const updates = await this.getUpdates(25);
       for (const u of updates) {
         this.offset = u.update_id + 1;
-        const text = this.commandFrom(u);
-        if (text !== null) {
-          this.onCommand(text);
+        const command = this.commandFrom(u);
+        if (command !== null) {
+          await Promise.resolve(this.onCommand(command.text, command.threadId)).catch(() => {});
           continue;
         }
         const cb = this.callbackFrom(u);
@@ -266,12 +442,14 @@ export class TelegramPoller implements CommandSource {
   }
 
   // Only obey messages from the configured chat — nobody else with the bot can
-  // type on this screen.
-  private commandFrom(update: any): string | null {
+  // type on this screen. In a forum group that means every member of the group.
+  // threadId is set only for a message written inside a topic.
+  private commandFrom(update: any): { text: string; threadId?: number } | null {
     const msg = update.message ?? {};
     const text: string | undefined = msg.text;
-    const fromChat = String(msg.chat?.id);
-    return text && fromChat === this.chatId ? text : null;
+    if (!text || String(msg.chat?.id) !== this.chatId) return null;
+    const threadId = msg.is_topic_message ? (msg.message_thread_id as number) : undefined;
+    return { text: stripBotMention(text), threadId };
   }
 
   // Inline-button tap from the configured chat -> { id, data }.

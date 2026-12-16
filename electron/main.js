@@ -11,7 +11,13 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { HOTKEYS } = require('./constants.js');
+const {
+  HOTKEYS,
+  PASTE_SETTLE_MS,
+  FOCUS_SETTLE_MS,
+  KEYS_LAND_MS,
+  CLOSE_GRACE_MS,
+} = require('./constants.js');
 const { createPointer } = require('./pointer.js');
 const {
   app,
@@ -119,6 +125,21 @@ function createWindow() {
   createTray(mainWin);
   // Closing the window quits the app (window-all-closed -> app.quit()). The tray
   // can still hide/show the window while it's open.
+  // Closing first lets the renderer clean up what it owns outside this machine
+  // (its Telegram topics). It answers 'ready-to-close'; a renderer that cannot
+  // (offline, hung) must not keep the app open, hence the grace timer.
+  let closing = false;
+  const finishClose = () => {
+    if (mainWin && !mainWin.isDestroyed()) mainWin.destroy();
+  };
+  mainWin.on('close', (event) => {
+    if (closing) return;
+    closing = true;
+    event.preventDefault();
+    mainWin.webContents.send('before-close');
+    setTimeout(finishClose, CLOSE_GRACE_MS);
+  });
+  ipcMain.once('ready-to-close', finishClose);
   mainWin.on('closed', () => {
     clearHighlights();
     hideDisplayMarkers();
@@ -548,12 +569,12 @@ function ownKeyLanded(timeoutMs = 900) {
 }
 
 // Move to the target point -> click (steal focus) -> paste text -> Enter.
-async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount, warmup }) {
+async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount, warmup, recheck }) {
   if (!nut) {
     return { ok: false, steps: [], error: nutError || 'nut.js not loaded' };
   }
   const { mouse, keyboard, Button, Key } = nut;
-  const pointer = createPointer(nut);
+  const pointer = createPointer(nut, openArrivalProbe);
   const steps = [];
   if (warmup) {
     // Ubuntu 26.04+ gates XTEST behind a RemoteDesktop portal grant that the
@@ -563,14 +584,21 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
     // this no-op (the pointer stays put and Shift alone reaches no app logic)
     // to spend that first attempt on purpose. Our own window has focus when
     // it runs, so the Shift comes back to us and answers whether synthetic
-    // input actually reaches anything.
+    // input actually reaches anything. That first answer is "no" by design
+    // (the dialog is still open), so the renderer asks again with `recheck`
+    // until the grant shows up: a recheck only presses Shift while our own
+    // window has focus, never into whatever the user is typing in, and an
+    // inconclusive check never overwrites what is already known.
+    const ownFocus = mainWin && !mainWin.isDestroyed() && mainWin.isFocused();
+    if (recheck && !ownFocus) return { ok: true, armed: injectionArmed, steps: [] };
     try {
       const p = await mouse.getPosition();
       await mouse.setPosition(p);
       const landed = ownKeyLanded();
       await keyboard.pressKey(Key.LeftShift);
       await keyboard.releaseKey(Key.LeftShift);
-      injectionArmed = await landed;
+      const answer = await landed;
+      if (answer !== null) injectionArmed = answer;
       return {
         ok: true,
         armed: injectionArmed,
@@ -599,13 +627,22 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
     steps.push('clicked (focus stolen)');
     if (clickOnly) return { ok: true, steps }; // focus a zone: click only, no Enter
     // Let the focus change from the click settle, else the first key is dropped.
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, FOCUS_SETTLE_MS));
+    // Synthetic keys reach the target through several hops (X server, the
+    // compositor's input emulation, the client), after this function has
+    // already been told they were sent. The renderer gives focus back to our
+    // own window as soon as an injection resolves, so resolving too early
+    // sent the trailing Enter to ourselves: the reply stayed typed, unsent.
+    const keysLanded = async () => {
+      await new Promise((r) => setTimeout(r, KEYS_LAND_MS));
+      return { ok: true, steps };
+    };
     if (ctrlC) {
       // Ctrl+C = SIGINT in a terminal on both Linux and macOS (not Cmd+C).
       await keyboard.pressKey(Key.LeftControl, Key.C);
       await keyboard.releaseKey(Key.LeftControl, Key.C);
       steps.push('sent Ctrl+C');
-      return { ok: true, steps };
+      return keysLanded();
     }
     if (arrowKey) {
       const key = arrowKey === 'down' ? Key.Down : Key.Up;
@@ -614,25 +651,38 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
         await keyboard.type(key);
       }
       steps.push(`Arrow ${arrowKey} x${arrowCount}`);
-      return { ok: true, steps };
+      return keysLanded();
     }
     if (text) {
       // Paste via the clipboard instead of keyboard.type: nut.js drops accented /
-      // non-ASCII characters (they go through dead keys). Set the clipboard, send
-      // the OS paste chord, then restore the user's previous clipboard.
+      // non-ASCII characters (they go through dead keys). Enter waits
+      // PASTE_SETTLE_MS so it cannot overtake the paste, and the clipboard is
+      // the paste's source until then, so the user's previous one comes back
+      // only after.
       const prevClip = clipboard.readText();
       clipboard.writeText(text);
-      const pasteMod =
-        process.platform === 'darwin' ? Key.LeftCmd : Key.LeftControl;
-      await keyboard.pressKey(pasteMod, Key.V);
-      await keyboard.releaseKey(pasteMod, Key.V);
-      steps.push(`pasted: ${JSON.stringify(text)}`);
-      await new Promise((r) => setTimeout(r, 150));
-      clipboard.writeText(prevClip);
+      // On Linux the chord is the terminal's own paste (Ctrl+Shift+V): a terminal
+      // forwards a plain Ctrl+V to the program inside, which only pastes if
+      // that program handles it (a shell does not).
+      const pasteChord =
+        process.platform === 'darwin'
+          ? [Key.LeftCmd, Key.V]
+          : [Key.LeftControl, Key.LeftShift, Key.V];
+      try {
+        await keyboard.pressKey(...pasteChord);
+        await keyboard.releaseKey(...pasteChord);
+        steps.push(`pasted: ${JSON.stringify(text)}`);
+        await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS));
+        await keyboard.type(Key.Return);
+        steps.push('pressed Enter');
+        return await keysLanded();
+      } finally {
+        clipboard.writeText(prevClip);
+      }
     }
-    await keyboard.type(Key.Enter);
+    await keyboard.type(Key.Return);
     steps.push('pressed Enter');
-    return { ok: true, steps };
+    return keysLanded();
   } catch (err) {
     // On macOS the most likely cause is missing Accessibility permission.
     return {
@@ -647,6 +697,64 @@ async function doInjection({ x, y, text, ctrlC, clickOnly, arrowKey, arrowCount,
       } catch {}
     }
   }
+}
+
+// A small transparent window centred on the click target. Only the compositor's
+// real pointer can raise a mouse event in it, so it tells whether the pointer
+// actually got there (see pointer.js). It is gone before the click is sent.
+const PROBE_SIZE = 24;
+const PROBE_UNMAP_MS = 120;
+
+function openArrivalProbe(x, y) {
+  return new Promise((resolve) => {
+    const probe = new BrowserWindow({
+      x: Math.round(x - PROBE_SIZE / 2),
+      y: Math.round(y - PROBE_SIZE / 2),
+      width: PROBE_SIZE,
+      height: PROBE_SIZE,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      focusable: false,
+      resizable: false,
+      hasShadow: false,
+      skipTaskbar: true,
+      webPreferences: { preload: path.join(__dirname, 'preload.js') },
+    });
+    probe.setAlwaysOnTop(true, 'screen-saver');
+    let arrived = false;
+    let waiting = null;
+    const onArrived = (event) => {
+      if (probe.isDestroyed() || event.sender !== probe.webContents) return;
+      arrived = true;
+      if (waiting) waiting(true);
+    };
+    ipcMain.on('probe-arrived', onArrived);
+    probe.loadFile(path.join(__dirname, 'probe.html'));
+    probe.webContents.once('did-finish-load', () =>
+      resolve({
+        reached(timeoutMs) {
+          if (arrived) return Promise.resolve(true);
+          return new Promise((done) => {
+            const timer = setTimeout(() => {
+              waiting = null;
+              done(arrived);
+            }, timeoutMs);
+            waiting = (value) => {
+              clearTimeout(timer);
+              waiting = null;
+              done(value);
+            };
+          });
+        },
+        async close() {
+          ipcMain.removeListener('probe-arrived', onArrived);
+          if (!probe.isDestroyed()) probe.destroy();
+          await new Promise((r) => setTimeout(r, PROBE_UNMAP_MS));
+        },
+      }),
+    );
+  });
 }
 
 // Serialize injections: each request waits for the previous to finish, so a new

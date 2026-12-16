@@ -7,6 +7,12 @@ export interface ZonePrefs {
   soundEnabled: boolean;
   telegramEnabled: boolean;
   photoBbox: Bbox | null;
+  topic?: ZoneTopic | null;
+}
+
+export interface ZoneTopic {
+  id: number;
+  name: string;
 }
 
 export interface Prefs {

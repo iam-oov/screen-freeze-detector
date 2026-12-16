@@ -159,6 +159,10 @@
       .btn-outline:disabled:hover { background: #fff; }
       .btn-outline.warn { border-color: var(--warn-bar); background: var(--warn-bg); color: var(--warn); }
       .tg-status { font-size: 12px; min-height: 14px; }
+      .arm-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 10px; }
+      .arm-row .btn-outline { flex: none; padding: 6px 11px; font-size: 12.5px; }
+      .arm-row .btn-outline:disabled { opacity: 0.6; cursor: default; }
+      .arm-state { font-size: 12px; }
 
       /* toggle switch */
       .switch { position: relative; display: inline-block; width: 42px; height: 24px; }
@@ -203,7 +207,7 @@
       .zrow:last-child { border-bottom: 0; }
       .zname { display: flex; align-items: center; min-width: 0; }
       .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .zsize { color: var(--muted); font-variant-numeric: tabular-nums; }
+      .zmonitor { color: var(--muted); font-variant-numeric: tabular-nums; }
       .zsim { display: flex; align-items: center; }
       .simpct { font-weight: 700; font-variant-numeric: tabular-nums; }
       .pill { font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; }
@@ -348,6 +352,10 @@
               <label for="tgChat">Chat ID</label>
               <input type="text" id="tgChat" class="text-input" placeholder="123456789" />
             </div>
+            <div class="arm-row">
+              <button id="armBtn" class="btn-outline" type="button">Enable remote typing</button>
+              <span id="armState" class="arm-state muted"></span>
+            </div>
             <div id="tg" class="tg-status muted"></div>
           </div>
         </div>
@@ -370,7 +378,7 @@
       </div>
       <div class="ztable">
         <div class="zhead">
-          <span>Zone</span><span>Size</span><span>Similarity</span><span>State</span>
+          <span>Zone</span><span>Monitor</span><span>Similarity</span><span>State</span>
           <span class="c-center">Progress</span><span class="c-center">Active</span><span class="c-right">Actions</span>
         </div>
         <div id="zones"></div>

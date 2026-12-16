@@ -18,6 +18,7 @@ import {
   highlightBounds,
   highlightHoles,
   highlightShape,
+  monitorNumber,
   HIGHLIGHT_PAD,
   HIGHLIGHT_GUARD,
   type DisplayMarker,
@@ -410,4 +411,15 @@ test("highlightShape: the four bands tile the frame without overlapping", () => 
   const area = highlightShape(zone).reduce((sum, r) => sum + r.width * r.height, 0);
   const hole = (300 + 2 * HIGHLIGHT_GUARD) * (200 + 2 * HIGHLIGHT_GUARD);
   assert.equal(area, frame.width * frame.height - hole);
+});
+
+test("monitorNumber: monitors are numbered left to right, whatever order they are listed in", () => {
+  const right = display(1920, 0, 1920, 1080);
+  const left = display(0, 0, 1920, 1080);
+  assert.equal(monitorNumber([100, 200, 400, 400], [right, left]), 1);
+  assert.equal(monitorNumber([2220, 300, 2520, 500], [right, left]), 2);
+});
+
+test("monitorNumber: a zone on a display that is not connected has no monitor", () => {
+  assert.equal(monitorNumber([4000, 100, 4300, 300], [display(0, 0, 1920, 1080)]), null);
 });

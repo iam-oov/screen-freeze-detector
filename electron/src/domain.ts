@@ -77,6 +77,14 @@ export type StateKind = "ok" | "warn" | "frozen";
 // Traffic-light state for a zone, against the configured freeze threshold:
 // frozen -> "frozen" (red); similarity at/above threshold -> "warn" (yellow,
 // accumulating toward a freeze); below threshold -> "ok" (green, still moving).
+export function compareZoneCodes(a: string, b: string): number {
+  const number = (code: string): number => {
+    const match = /(\d+)\s*$/.exec(code);
+    return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
+  };
+  return number(a) - number(b) || a.localeCompare(b);
+}
+
 export function stateKind(s: ZoneState, threshold: number): StateKind {
   if (s.isFrozen) return "frozen";
   if (s.similarity >= threshold) return "warn";
