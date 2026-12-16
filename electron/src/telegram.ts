@@ -87,6 +87,38 @@ export function pickTarget(
   return implicit.find((code) => code !== null) ?? null;
 }
 
+// An image sent to the chat, as a photo or as an image file. Telegram lists a
+// photo in several sizes, smallest first; the last one is the original.
+export interface IncomingImage {
+  fileId: string;
+  extension: string;
+}
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+export function imageOf(message: any): IncomingImage | null {
+  const sizes = Array.isArray(message?.photo) ? message.photo : [];
+  if (sizes.length) return { fileId: sizes[sizes.length - 1].file_id, extension: "jpg" };
+  const extension = IMAGE_EXTENSIONS[message?.document?.mime_type];
+  return extension ? { fileId: message.document.file_id, extension } : null;
+}
+
+export function inboxFileName(now: number, sequence: number, extension: string): string {
+  return `tg-${now}-${sequence}.${extension}`;
+}
+
+// What gets typed into the zone for an image: its caption, then the path of
+// the saved file. A zone prefix at the start of the caption keeps routing it.
+export function withAttachment(caption: string, path: string): string {
+  const text = caption.trim();
+  return text ? `${text} ${path}` : path;
+}
+
 export type SendOutcome = "sent" | "no-topic" | "failed";
 
 // Resolve a chat reply to a target zone code. "z2: hi" -> { zone: "z2", message:
@@ -324,6 +356,21 @@ export class TelegramNotifier {
     }
   }
 
+  // Bytes of a file the chat sent to the bot (the Bot API serves up to 20 MB),
+  // or null when Telegram refuses or the network fails.
+  async downloadFile(fileId: string): Promise<ArrayBuffer | null> {
+    try {
+      const info = await (
+        await fetch(`${API}/bot${this.token}/getFile?file_id=${encodeURIComponent(fileId)}`)
+      ).json();
+      if (!info.ok) return null;
+      const res = await fetch(`${API}/file/bot${this.token}/${info.result.file_path}`);
+      return res.ok ? await res.arrayBuffer() : null;
+    } catch {
+      return null;
+    }
+  }
+
   // Creating topics needs the bot to be an admin of the group with the
   // "Manage Topics" right; without it this answers null and says why.
   async createTopic(name: string): Promise<number | null> {
@@ -346,6 +393,17 @@ export class TelegramNotifier {
       return (await this.post("editForumTopic", form)).ok;
     } catch {
       return false;
+    }
+  }
+
+  // Messages the bot posts in a freshly created topic end up pinned in it even
+  // though nothing here pins them, so the pinned list is cleared after each
+  // post. Needs the bot's "Pin messages" admin right; refused silently if not.
+  async unpinTopic(threadId: number): Promise<void> {
+    try {
+      await this.post("unpinAllForumTopicMessages", this.form(threadId));
+    } catch {
+      /* best effort */
     }
   }
 
@@ -372,7 +430,11 @@ export interface CommandSource {
 export class TelegramPoller implements CommandSource {
   private token: string;
   private chatId: string;
-  private onCommand: (text: string, threadId?: number) => void | Promise<void>;
+  private onCommand: (
+    text: string,
+    threadId?: number,
+    image?: IncomingImage,
+  ) => void | Promise<void>;
   private onCallback: (code: string) => string | void;
   private running = false;
   private offset: number | null = null;
@@ -380,7 +442,7 @@ export class TelegramPoller implements CommandSource {
   constructor(
     token: string,
     chatId: string,
-    onCommand: (text: string, threadId?: number) => void | Promise<void>,
+    onCommand: (text: string, threadId?: number, image?: IncomingImage) => void | Promise<void>,
     onCallback: (code: string) => string | void = () => {},
   ) {
     this.token = token;
@@ -412,7 +474,9 @@ export class TelegramPoller implements CommandSource {
         this.offset = u.update_id + 1;
         const command = this.commandFrom(u);
         if (command !== null) {
-          await Promise.resolve(this.onCommand(command.text, command.threadId)).catch(() => {});
+          await Promise.resolve(
+            this.onCommand(command.text, command.threadId, command.image),
+          ).catch(() => {});
           continue;
         }
         const cb = this.callbackFrom(u);
@@ -443,13 +507,18 @@ export class TelegramPoller implements CommandSource {
 
   // Only obey messages from the configured chat — nobody else with the bot can
   // type on this screen. In a forum group that means every member of the group.
-  // threadId is set only for a message written inside a topic.
-  private commandFrom(update: any): { text: string; threadId?: number } | null {
+  // threadId is set only for a message written inside a topic. An image comes
+  // with its caption as the text (empty when it has none).
+  private commandFrom(
+    update: any,
+  ): { text: string; threadId?: number; image?: IncomingImage } | null {
     const msg = update.message ?? {};
-    const text: string | undefined = msg.text;
-    if (!text || String(msg.chat?.id) !== this.chatId) return null;
+    if (String(msg.chat?.id) !== this.chatId) return null;
+    const image = imageOf(msg) ?? undefined;
+    const text: string = msg.text ?? msg.caption ?? "";
+    if (!text && !image) return null;
     const threadId = msg.is_topic_message ? (msg.message_thread_id as number) : undefined;
-    return { text: stripBotMention(text), threadId };
+    return { text: stripBotMention(text), threadId, image };
   }
 
   // Inline-button tap from the configured chat -> { id, data }.

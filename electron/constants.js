@@ -14,6 +14,7 @@ module.exports = {
   PASTE_SETTLE_MS: 800,
   FOCUS_SETTLE_MS: 700,
   KEYS_LAND_MS: 400,
+  INBOX_KEEP_DAYS: 7,
   CLOSE_GRACE_MS: 4000,
   // Telegram command words: a message equal to one of these (trim + lowercase,
   // leading "/" optional) runs the action. "enter" is a per-zone reply action

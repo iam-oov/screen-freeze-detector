@@ -44,6 +44,9 @@ import {
   parseEnter,
   scopeToZone,
   pickTarget,
+  inboxFileName,
+  withAttachment,
+  type IncomingImage,
   type SendOutcome,
 } from './telegram.ts';
 import {
@@ -891,11 +894,17 @@ async function sendToZone(
   z: Zone,
   send: (threadId?: number) => Promise<SendOutcome>,
 ): Promise<void> {
+  const t = telegram;
+  const post = async (threadId?: number): Promise<SendOutcome> => {
+    const outcome = await send(threadId);
+    if (t && threadId !== undefined && outcome === 'sent') await t.unpinTopic(threadId);
+    return outcome;
+  };
   const threadId = await topicFor(z);
-  if ((await send(threadId)) !== 'no-topic') return;
+  if ((await post(threadId)) !== 'no-topic') return;
   z.topic = null;
   const recreated = await topicFor(z);
-  if (recreated !== undefined) await send(recreated);
+  if (recreated !== undefined) await post(recreated);
 }
 
 function syncTopics(): void {
@@ -1255,6 +1264,9 @@ function sendHelp(): void {
     '',
     'In a group with topics, write inside a',
     'zone topic and drop the "z1:" prefix.',
+    '',
+    'A photo is saved on the computer and its',
+    'file path is typed after the caption.',
   ];
   const threadId = replyThread;
   tgEnqueue(() => t.sendText(lines.join('\n'), threadId));
@@ -1285,11 +1297,36 @@ const CHAT_COMMANDS = Object.keys(TELEGRAM_COMMANDS).filter((word) => word !== '
 
 // A message written inside a zone's topic is addressed to that zone; replies
 // and confirmations for it go back to the same topic.
-async function onTelegramMessage(text: string, threadId?: number): Promise<void> {
+let inboxSequence = 0;
+
+// An image cannot be typed, so it is saved on this machine and what goes into
+// the zone is its caption followed by the path of the file.
+async function saveIncomingImage(image: IncomingImage): Promise<string | null> {
+  const t = telegram;
+  const bytes = t ? await t.downloadFile(image.fileId) : null;
+  if (!bytes) return null;
+  const name = inboxFileName(Date.now(), ++inboxSequence, image.extension);
+  return window.spike.saveInboxImage({ name, bytes });
+}
+
+async function onTelegramMessage(
+  text: string,
+  threadId?: number,
+  image?: IncomingImage,
+): Promise<void> {
   const owner = threadId === undefined ? undefined : zones.find((z) => z.topic?.id === threadId);
   replyThread = threadId;
   try {
-    await handleReply(owner ? scopeToZone(text, owner.config.name, CHAT_COMMANDS) : text);
+    let message = text;
+    if (image) {
+      const path = await saveIncomingImage(image);
+      if (!path) {
+        tgNote('Not sent: the image could not be downloaded.');
+        return;
+      }
+      message = withAttachment(text, path);
+    }
+    await handleReply(owner ? scopeToZone(message, owner.config.name, CHAT_COMMANDS) : message);
   } finally {
     replyThread = undefined;
   }
@@ -1361,12 +1398,16 @@ async function handleReply(text: string): Promise<void> {
     pickTarget(zone, [zoneByName(selectedZoneName)?.config.name ?? null, lastFrozen], forumMode),
   );
   const target = targetZone?.config.bbox ?? (forumMode ? null : lastFrozenBbox);
-  if (!target || !capturer || capturer.frameWidth === 0) {
-    const msg = forumMode
+  const refusal = !target
+    ? forumMode
       ? 'Not sent: this is not the topic of a zone. Write inside a zone topic, or use "z2: <text>".'
-      : 'No target zone — tap a zone first, or reply "z2: <text>"';
-    tgEl.textContent = msg;
-    tgNote(msg);
+      : 'No target zone — tap a zone first, or reply "z2: <text>"'
+    : !capturer || capturer.frameWidth === 0
+      ? 'Not sent: the app is not capturing yet. Press Start on the computer first.'
+      : null;
+  if (!target || refusal) {
+    tgEl.textContent = refusal ?? '';
+    tgNote(refusal ?? '');
     return;
   }
   const tag = targetZone ? ` → ${targetZone.config.name}` : '';

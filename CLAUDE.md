@@ -197,7 +197,9 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
   `ready-to-close`, `CLOSE_GRACE_MS` at most) while the renderer deletes them; a topic that
   could not be deleted keeps its link and is reused on the next launch (`removeTopic`
   falls back to closing it when the bot lacks the "Delete messages" right). A zone's
-  alert and `ss` photo go to its topic with no buttons at all: inside the topic, `enter`
+  alert and `ss` photo go to its topic with no buttons at all, and after each one
+  `sendToZone` clears the topic's pinned list (`unpinTopic`): a bot post in a freshly
+  created topic shows up pinned although the app never pins, and the user wants none: inside the topic, `enter`
   or any text already goes to that zone. A message written inside a topic is rewritten by `scopeToZone` into the prefixed form the router already
   parses (`ctrlc` -> `z3 ctrlc`, free text -> `z3: text`), so a prefix typed there never
   redirects. A forum group never falls back to an implicit zone (`pickTarget`): a
@@ -210,6 +212,14 @@ SOLID. A pure domain with adapters injected by the renderer composition root:
   "message thread not found" recreates the topic once (`sendToZone`). The bot must be a
   group admin with Manage Topics, which also lets it read every message; in a group every
   member can command the app. A private chat keeps the flat flow unchanged.
+- **An image sent to the chat is saved and its path is typed.** A photo, or an image sent
+  as a file, cannot be typed into a zone: the poller hands it over with its caption
+  (`imageOf`), the renderer downloads it (`downloadFile`, the Bot API serves up to 20 MB)
+  and `main.js` saves it as `tg-<time>-<n>.<ext>` under `~/.cache/screensound/inbox`
+  (`save-inbox-image`, which accepts only that name pattern). What gets typed is the
+  caption followed by the file path (`withAttachment`), through the same routing as text,
+  so a topic or a `zN:` prefix in the caption addresses the zone. Files older than
+  `INBOX_KEEP_DAYS` are removed at launch. An album arrives as one message per image.
 - **Telegram uses long-polling**, tracks an `offset`, and skips the backlog on start.
 - **macOS permissions**: Screen Recording (for `getDisplayMedia`) and Accessibility (for
   nut.js). The first capture/injection prompts for them.

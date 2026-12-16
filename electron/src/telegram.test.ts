@@ -9,6 +9,9 @@ import {
   stripBotMention,
   scopeToZone,
   pickTarget,
+  imageOf,
+  inboxFileName,
+  withAttachment,
   parseCtrlc,
   parseUp,
   parseDown,
@@ -339,4 +342,56 @@ test("pickTarget: a flat chat falls back to the last tapped, then the last froze
 // more) was typed into z3, the last frozen zone.
 test("pickTarget: a forum group never guesses the zone", () => {
   assert.equal(pickTarget(null, ["z3", "z3"], true), null);
+});
+
+test("imageOf: a photo is taken at its largest size", () => {
+  const message = { photo: [{ file_id: "small" }, { file_id: "medium" }, { file_id: "large" }] };
+  assert.deepEqual(imageOf(message), { fileId: "large", extension: "jpg" });
+});
+
+test("imageOf: an image sent as a file keeps its own format", () => {
+  assert.deepEqual(imageOf({ document: { file_id: "doc", mime_type: "image/png" } }), {
+    fileId: "doc",
+    extension: "png",
+  });
+});
+
+test("imageOf: other files and plain text carry no image", () => {
+  assert.equal(imageOf({ document: { file_id: "doc", mime_type: "application/pdf" } }), null);
+  assert.equal(imageOf({ text: "hola" }), null);
+  assert.equal(imageOf({ photo: [] }), null);
+});
+
+test("inboxFileName: the name is one main.js accepts", () => {
+  const name = inboxFileName(1797362530245, 3, "png");
+  assert.equal(name, "tg-1797362530245-3.png");
+  assert.match(name, /^tg-\d+-\d+\.(jpg|png|gif|webp)$/);
+});
+
+test("withAttachment: the caption goes first, then the saved file", () => {
+  assert.equal(withAttachment("mira este error", "/tmp/inbox/tg-1-1.jpg"), "mira este error /tmp/inbox/tg-1-1.jpg");
+  assert.equal(withAttachment("   ", "/tmp/inbox/tg-1-1.jpg"), "/tmp/inbox/tg-1-1.jpg");
+});
+
+// In a flat chat the caption's zone prefix must still route the image.
+test("withAttachment: a zone prefix in the caption keeps routing the message", () => {
+  const typed = withAttachment("z2: mira esto", "/tmp/inbox/tg-1-1.jpg");
+  assert.deepEqual(parseZoneReply(typed, ["z1", "z2"]), {
+    zone: "z2",
+    message: "mira esto /tmp/inbox/tg-1-1.jpg",
+  });
+});
+
+// In a topic the caption needs no prefix: the thread addresses the zone.
+test("withAttachment + scopeToZone: an image in a zone topic goes to that zone", () => {
+  const typed = scopeToZone(withAttachment("", "/tmp/inbox/tg-1-1.jpg"), "z3", CHAT);
+  assert.deepEqual(parseZoneReply(typed, ["z3"]), { zone: "z3", message: "/tmp/inbox/tg-1-1.jpg" });
+});
+
+test("unpinTopic: clears the pinned messages of that topic only", async () => {
+  const { calls } = await withRecordedForms([{ ok: true }], (n) => n.unpinTopic(77));
+  assert.deepEqual(calls[0], {
+    method: "unpinAllForumTopicMessages",
+    fields: { chat_id: "-1001", message_thread_id: "77" },
+  });
 });

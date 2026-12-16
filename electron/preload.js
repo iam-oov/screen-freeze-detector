@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("spike", {
   getSettings: () => ipcRenderer.invoke("get-settings"),
   saveSettings: (data) => ipcRenderer.invoke("save-settings", data),
   getVersion: () => ipcRenderer.invoke("get-version"),
+  saveInboxImage: (params) => ipcRenderer.invoke("save-inbox-image", params),
   getUpdateConfig: () => ipcRenderer.invoke("get-update-config"),
   openReleasePage: (url) => ipcRenderer.invoke("open-release-page", url),
   installUpdate: (params) => ipcRenderer.invoke("install-update", params),

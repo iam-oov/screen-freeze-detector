@@ -16,6 +16,7 @@ const {
   PASTE_SETTLE_MS,
   FOCUS_SETTLE_MS,
   KEYS_LAND_MS,
+  INBOX_KEEP_DAYS,
   CLOSE_GRACE_MS,
 } = require('./constants.js');
 const { createPointer } = require('./pointer.js');
@@ -41,6 +42,12 @@ const CONFIG_DIR = path.join(
   process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'),
   'screensound',
 );
+const INBOX_DIR = path.join(
+  process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
+  'screensound',
+  'inbox',
+);
+const INBOX_NAME = /^tg-\d+-\d+\.(jpg|png|gif|webp)$/;
 const ENV_FILE = path.join(CONFIG_DIR, '.env');
 const SETTINGS_FILE = path.join(CONFIG_DIR, 'settings.json');
 
@@ -264,6 +271,7 @@ app.whenReady().then(() => {
         callback({ video: match || sources[0] });
       });
   });
+  pruneInbox();
   createWindow();
 });
 
@@ -365,6 +373,34 @@ ipcMain.handle('install-update', async (_e, { assetUrl, sha256 }) => {
   app.relaunch();
   app.exit(0);
   return { ok: true };
+});
+
+function pruneInbox() {
+  const cutoff = Date.now() - INBOX_KEEP_DAYS * 24 * 60 * 60 * 1000;
+  let names = [];
+  try {
+    names = fs.readdirSync(INBOX_DIR);
+  } catch {
+    return;
+  }
+  for (const name of names.filter((n) => INBOX_NAME.test(n))) {
+    const file = path.join(INBOX_DIR, name);
+    try {
+      if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file);
+    } catch {}
+  }
+}
+
+ipcMain.handle('save-inbox-image', (_e, { name, bytes }) => {
+  if (!INBOX_NAME.test(name)) return null;
+  try {
+    fs.mkdirSync(INBOX_DIR, { recursive: true });
+    const file = path.join(INBOX_DIR, name);
+    fs.writeFileSync(file, Buffer.from(bytes));
+    return file;
+  } catch {
+    return null;
+  }
 });
 
 ipcMain.handle('get-version', () => {
