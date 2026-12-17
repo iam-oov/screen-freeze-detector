@@ -68,6 +68,9 @@ import {
   type TelegramSetup,
   ZONE_LABEL_MAX,
   zoneTag,
+  captureTag,
+  shouldShowCapturePreview,
+  shouldShowFrozenHighlight,
   isLive,
   rowKind,
   rowLabel,
@@ -133,7 +136,6 @@ const alertHint = $('alertHint');
 const zCount = $('zCount');
 const selectBtn = $('selectBtn') as HTMLButtonElement;
 const selectLbl = $('selectLbl');
-const showBtn = $('showBtn') as HTMLButtonElement;
 const screensBtn = $('screensBtn') as HTMLButtonElement;
 const zonesEl = $('zones');
 const footStatus = $('footStatus');
@@ -141,6 +143,8 @@ const footDismiss = $('footDismiss') as HTMLButtonElement;
 const footbar = footStatus.closest('.footbar') as HTMLElement;
 const lastCheck = $('lastCheck');
 
+const SVG_EYE =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/></svg>';
 const SVG_SOUND =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg>';
 const SVG_SOUND_OFF =
@@ -165,7 +169,9 @@ interface Zone {
   simpct: HTMLElement;
   pill: HTMLElement;
   tgBtn: HTMLButtonElement;
+  eyeBtn: HTMLButtonElement;
   label: string;
+  previewOn: boolean;
 }
 const zones: Zone[] = [];
 
@@ -209,7 +215,14 @@ function syncHighlights(): void {
   const frozen =
     running && !overlayBusy
       ? zones
-          .filter((z) => z.config.enabled && z.state.isFrozen && !z.state.captureFailed)
+          .filter((z) =>
+            shouldShowFrozenHighlight(
+              z.config.enabled,
+              z.state.isFrozen,
+              z.state.captureFailed,
+              z.previewOn,
+            ),
+          )
           .map((z) => ({
             name: zoneTag(z.config.name, z.label),
             bbox: z.config.bbox,
@@ -225,6 +238,52 @@ function syncHighlights(): void {
   if (signature === lastHighlights) return;
   lastHighlights = signature;
   void window.spike.setZoneHighlights(payload);
+}
+
+interface PreviewItem {
+  id: string;
+  zoneName: string;
+  target: 'detection' | 'capture';
+  label: string;
+  bbox: Bbox;
+  dashed: boolean;
+}
+
+let lastPreviews = '';
+function syncPreviews(): void {
+  const items: PreviewItem[] = [];
+  if (!overlayBusy) {
+    for (const z of zones) {
+      if (!z.previewOn) continue;
+      items.push({
+        id: `${z.config.name}:detection`,
+        zoneName: z.config.name,
+        target: 'detection',
+        label: zoneTag(z.config.name, z.label),
+        bbox: z.config.bbox,
+        dashed: false,
+      });
+      if (shouldShowCapturePreview(z.config.telegramEnabled, z.config.photoBbox)) {
+        items.push({
+          id: `${z.config.name}:capture`,
+          zoneName: z.config.name,
+          target: 'capture',
+          label: captureTag(z.config.name),
+          bbox: z.config.photoBbox!,
+          dashed: true,
+        });
+      }
+    }
+  }
+  const watched =
+    items.length && running
+      ? zones.filter((z) => z.config.enabled).map((z) => z.config.bbox)
+      : [];
+  const payload = { items, zones: watched };
+  const signature = JSON.stringify(payload);
+  if (signature === lastPreviews) return;
+  lastPreviews = signature;
+  void window.spike.setZonePreviews(payload);
 }
 
 let capturer: ScreenCapturer | null = null;
@@ -629,6 +688,7 @@ function setZoneLabel(z: Zone, label: string): void {
   z.label = label;
   syncTopics();
   syncHighlights();
+  syncPreviews();
   scheduleSave();
 }
 
@@ -673,7 +733,7 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null, label = '
     '<div class="zsim"><span class="simpct">—</span></div>' +
     '<span class="zstate"><span class="pill pill-idle">Idle</span></span>' +
     '<span class="zactive"><label class="switch sm"><input type="checkbox" class="activeChk" /><span class="slider"></span></label></span>' +
-    `<span class="zactions"><button class="ic snd" type="button">${SVG_SOUND}</button><button class="ic tg" type="button">${SVG_TG}</button><button class="ic cap" type="button">${SVG_CAPTURE}</button><button class="ic del" type="button">${SVG_TRASH}</button></span>`;
+    `<span class="zactions"><button class="ic eye" type="button">${SVG_EYE}</button><button class="ic snd" type="button">${SVG_SOUND}</button><button class="ic tg" type="button">${SVG_TG}</button><button class="ic cap" type="button">${SVG_CAPTURE}</button><button class="ic del" type="button">${SVG_TRASH}</button></span>`;
 
   const q = <T extends Element>(sel: string): T => row.querySelector(sel) as T;
   const zone: Zone = {
@@ -684,7 +744,9 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null, label = '
     simpct: q<HTMLElement>('.simpct'),
     pill: q<HTMLElement>('.pill'),
     tgBtn: q<HTMLButtonElement>('.tg'),
+    eyeBtn: q<HTMLButtonElement>('.eye'),
     label,
+    previewOn: false,
   };
   q<HTMLElement>('.nm').textContent = config.name;
   paintMonitor(zone);
@@ -716,11 +778,28 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null, label = '
     paintZone(zone);
     refreshCounts();
     syncHighlights();
+    syncPreviews();
     if (config.enabled) {
       syncTopics();
       requestRemoteTypingIfNeeded();
     } else dropTopicOf(zone);
     scheduleSave();
+  });
+  const paintEye = (): void => {
+    setControl(
+      zone.eyeBtn,
+      zone.previewOn
+        ? `Hide ${config.name.toUpperCase()} preview`
+        : `Show and adjust ${config.name.toUpperCase()} on screen`,
+      zone.previewOn,
+    );
+  };
+  paintEye();
+  zone.eyeBtn.addEventListener('click', () => {
+    zone.previewOn = !zone.previewOn;
+    paintEye();
+    syncPreviews();
+    syncHighlights();
   });
   const snd = q<HTMLButtonElement>('.snd');
   const paintSound = (): void => {
@@ -758,6 +837,7 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null, label = '
     config.telegramEnabled = !config.telegramEnabled;
     paintTg();
     refreshCounts();
+    syncPreviews();
     if (config.telegramEnabled) {
       notifyAlreadyFrozen(zone);
       requestRemoteTypingIfNeeded();
@@ -770,6 +850,7 @@ function mountZone(config: ZoneConfig, topic: ZoneTopic | null = null, label = '
   cap.addEventListener('click', () =>
     openCaptureZone(zone, () => {
       paintCap();
+      syncPreviews();
       scheduleSave();
     }),
   );
@@ -825,6 +906,7 @@ function removeZone(zone: Zone): void {
   refreshEmpty();
   refreshCounts();
   syncHighlights();
+  syncPreviews();
   scheduleSave();
 }
 
@@ -835,7 +917,6 @@ function activeCount(): number {
 function refreshCounts(): void {
   zCount.textContent = `${activeCount()} active`;
   runBadge.innerHTML = `<span class="dot"></span> ${runBadgeText(running, activeCount())}`;
-  showBtn.disabled = zones.length === 0;
   toggleBtn.disabled = !running && activeCount() === 0;
   paintArm();
   if (statusIsError) return;
@@ -1236,6 +1317,7 @@ function setRunning(on: boolean): void {
   runBadge.className = `badge ${on ? 'badge-live' : 'badge-idle'}`;
   zones.forEach(paintZone);
   refreshCounts();
+  syncPreviews();
 }
 
 async function startMonitoring(atTheComputer = true): Promise<void> {
@@ -1298,6 +1380,7 @@ async function withOverlay(use: () => Promise<void>): Promise<void> {
   if (overlayBusy) return;
   overlayBusy = true;
   syncHighlights();
+  syncPreviews();
   try {
     await window.spike.setWindowVisible(false);
     await use();
@@ -1305,6 +1388,7 @@ async function withOverlay(use: () => Promise<void>): Promise<void> {
     await window.spike.setWindowVisible(true);
     overlayBusy = false;
     syncHighlights();
+    syncPreviews();
   }
 }
 
@@ -1320,8 +1404,11 @@ function bboxEq(a: Bbox, b: Bbox): boolean {
 function updateZoneBbox(z: Zone, bbox: Bbox): void {
   z.config.bbox = bbox;
   z.state.reset();
+  paintZone(z);
   paintMonitor(z);
+  updateAlarm();
   syncTopics();
+  syncPreviews();
   scheduleSave();
 }
 
@@ -1359,16 +1446,32 @@ function openCaptureZone(z: Zone, onSet: () => void): void {
 
 selectBtn.addEventListener('click', selectZones);
 
-showBtn.addEventListener('click', () => {
-  void withOverlay(async () => {
-    await window.spike.openOverlay({
-      mode: 'show',
-      zones: zones.map((z) => z.config.bbox),
-      names: zones.map((z) => z.config.name),
-      captures: zones.map((z) => z.config.photoBbox),
-    });
-  });
-});
+window.spike.onPreviewBboxChanged(
+  ({
+    zoneName,
+    target,
+    bbox,
+  }: {
+    zoneName: string;
+    target: 'detection' | 'capture';
+    bbox: Bbox;
+  }) => {
+    const z = zoneByName(zoneName);
+    if (!z) return;
+    if (target === 'detection') {
+      if (!bboxEq(z.config.bbox, bbox)) {
+        updateZoneBbox(z, bbox);
+        syncHighlights();
+      }
+    } else if (target === 'capture') {
+      if (!z.config.photoBbox || !bboxEq(z.config.photoBbox, bbox)) {
+        z.config.photoBbox = bbox;
+        syncPreviews();
+        scheduleSave();
+      }
+    }
+  },
+);
 
 // Escape hatch when the portal-pick order doesn't match the physical layout
 // (undetectable in software with same-resolution monitors): drop every live
@@ -1717,6 +1820,8 @@ resetBtn.addEventListener('click', () => {
   syncNumFields();
   refreshEmpty();
   refreshCounts();
+  syncHighlights();
+  syncPreviews();
   scheduleSave();
 });
 

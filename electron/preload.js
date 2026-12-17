@@ -25,12 +25,18 @@ contextBridge.exposeInMainWorld("spike", {
   readyToClose: () => ipcRenderer.send("ready-to-close"),
   probeArrived: () => ipcRenderer.send("probe-arrived"),
   setZoneHighlights: (payload) => ipcRenderer.invoke("set-zone-highlights", payload),
+  setZonePreviews: (payload) => ipcRenderer.invoke("set-zone-previews", payload),
+  onPreviewBboxChanged: (callback) => ipcRenderer.on("preview-bbox-changed", (_e, data) => callback(data)),
   openOverlay: (params) => ipcRenderer.invoke("open-overlay", params),
   setWindowVisible: (visible) => ipcRenderer.invoke("set-window-visible", visible),
 
   // --- overlay window ------------------------------------------------------
   onOverlayInit: (callback) => ipcRenderer.on("overlay-init", (_e, data) => callback(data)),
   onHighlightInit: (callback) => ipcRenderer.on("highlight-init", (_e, data) => callback(data)),
+  onPreviewInit: (callback) => ipcRenderer.on("preview-init", (_e, data) => callback(data)),
+  previewDragStart: (payload) => ipcRenderer.send("preview-drag-start", payload),
+  previewDragMove: (payload) => ipcRenderer.send("preview-drag-move", payload),
+  previewDragEnd: (payload) => ipcRenderer.send("preview-drag-end", payload),
   onOverlayPeer: (callback) => ipcRenderer.on("overlay-peer", (_e, msg) => callback(msg)),
   overlayState: (part) => ipcRenderer.send("overlay-state", part),
   overlayClaim: () => ipcRenderer.send("overlay-claim"),

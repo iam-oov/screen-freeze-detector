@@ -45,7 +45,6 @@ const TRASH_SVG =
 const INSTR: Record<string, string> = {
   select: "Drag to draw · drag a handle to resize, the body to move · trash icon: delete · Right-click: undo new · <b>Enter</b>: confirm · <b>Esc</b>: cancel",
   capture: "Drag the Telegram capture area · resize with handles · <b>Enter</b>: confirm · <b>Esc</b>: cancel",
-  show: "Showing watched zones · click or <b>Esc</b> to close",
 };
 
 window.spike.onOverlayInit(
@@ -57,7 +56,6 @@ window.spike.onOverlayInit(
     frameH: number;
     zones?: Bbox[];
     names?: string[];
-    captures?: (Bbox | null)[];
     detection?: Bbox;
     current?: Bbox | null;
   }) => {
@@ -81,13 +79,6 @@ window.spike.onOverlayInit(
         originalCapture = data.current;
         edits.push(makeRect(bboxToCss(data.current), "capture"));
       }
-    } else if (mode === "show" && Array.isArray(data.zones)) {
-      data.zones.forEach((b, i) => {
-        if (owns(b)) drawStatic(bboxToCss(b), nameAt(i), "");
-      });
-      (data.captures ?? []).forEach((b, i) => {
-        if (b && owns(b)) drawStatic(bboxToCss(b), `${nameAt(i)} cap`, "cap");
-      });
     }
     report();
   },
@@ -360,10 +351,6 @@ document.addEventListener("keydown", (e) => {
     window.spike.overlayDone(false);
   } else if (e.key === "Enter") {
     report();
-    window.spike.overlayDone(mode !== "show");
+    window.spike.overlayDone(true);
   }
-});
-
-document.addEventListener("click", () => {
-  if (mode === "show") window.spike.overlayDone(false);
 });

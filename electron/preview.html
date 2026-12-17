@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Zone preview</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body {
+        width: 100%; height: 100%; overflow: hidden;
+        background: transparent; user-select: none;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      #ring {
+        position: absolute; inset: 0; width: 100%; height: 100%;
+        pointer-events: none;
+      }
+      .hit {
+        position: absolute; background: transparent; pointer-events: auto;
+      }
+      .hit[data-pos="nw"] { cursor: nwse-resize; z-index: 3; }
+      .hit[data-pos="ne"] { cursor: nesw-resize; z-index: 3; }
+      .hit[data-pos="sw"] { cursor: nesw-resize; z-index: 3; }
+      .hit[data-pos="se"] { cursor: nwse-resize; z-index: 3; }
+      .hit[data-pos="n"] { cursor: ns-resize; z-index: 2; }
+      .hit[data-pos="s"] { cursor: ns-resize; z-index: 2; }
+      .hit[data-pos="w"] { cursor: ew-resize; z-index: 2; }
+      .hit[data-pos="e"] { cursor: ew-resize; z-index: 2; }
+      #tag {
+        position: absolute; z-index: 4;
+        height: 18px; line-height: 16px; padding: 0 6px;
+        border-radius: 3px; border: 1px solid rgba(10, 10, 14, 0.75);
+        background: #f5c518; color: #16161a;
+        font-size: 11px; font-weight: 700; white-space: nowrap;
+        cursor: move; pointer-events: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="ring"></canvas>
+    <div id="tag"></div>
+    <script src="preview.js"></script>
+  </body>
+</html>

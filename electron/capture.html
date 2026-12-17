@@ -227,7 +227,7 @@
 
       .zhead, .zrow {
         display: grid;
-        grid-template-columns: 150px 64px 80px 104px 54px minmax(150px, 1fr);
+        grid-template-columns: 150px 64px 80px 104px 54px minmax(160px, 1fr);
         align-items: center; gap: 10px;
       }
       .zhead {
@@ -280,6 +280,7 @@
       }
       .ic:hover { background: var(--chip); color: var(--ink); }
       .ic.is-on, .ic.is-on:hover { color: var(--ok); }
+      .ic.eye.is-on, .ic.eye.is-on:hover { color: #b87200; }
       .ic.is-on svg { stroke-width: 2.4; }
       .ic.del { color: var(--muted); }
       .ic.is-absent { visibility: hidden; }
@@ -432,10 +433,6 @@
       <div class="zones-head">
         <div class="zones-title">Watched zones <span id="zCount" class="chip">0 active</span></div>
         <div class="zones-actions">
-          <button id="showBtn" class="btn-outline" disabled>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/></svg>
-            Show zones
-          </button>
           <button id="screensBtn" class="btn-outline" title="Nothing is shared yet. Press Start first." disabled>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
             Screens

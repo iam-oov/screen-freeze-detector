@@ -5,6 +5,16 @@
 // one canvas sized to the requested bbox. This is the Electron equivalent of
 // the Python ScrotCapturer, generalised past a single screen.
 import type { Bbox, PixelFrame, RegionCapturer } from "./domain.ts";
+import {
+  HIGHLIGHT_GUARD,
+  HIGHLIGHT_RING,
+  HIGHLIGHT_TAG,
+  HIGHLIGHT_PAD,
+  PREVIEW_MIN_SIZE,
+  previewBounds as rawPreviewBounds,
+  previewShape as rawPreviewShape,
+  applyPreviewDrag as rawApplyPreviewDrag,
+} from "../preview-geometry.js";
 
 export interface DisplayInfo {
   id: number;
@@ -321,18 +331,31 @@ export function monitorNumber(bbox: Bbox, displays: OverlayFrame[]): number | nu
   return index < 0 ? null : index + 1;
 }
 
-export const HIGHLIGHT_GUARD = 6;
-export const HIGHLIGHT_RING = 4;
-export const HIGHLIGHT_TAG = 18;
-export const HIGHLIGHT_PAD = HIGHLIGHT_GUARD + HIGHLIGHT_RING + HIGHLIGHT_TAG;
+export { HIGHLIGHT_GUARD, HIGHLIGHT_RING, HIGHLIGHT_TAG, HIGHLIGHT_PAD, PREVIEW_MIN_SIZE };
+
+export type PreviewDragKind = "move" | "resize";
+
+export function previewBounds(bbox: Bbox): OverlayFrame {
+  return rawPreviewBounds(bbox);
+}
+
+export function previewShape(frame: OverlayFrame, bbox: Bbox): OverlayFrame[] {
+  return rawPreviewShape(frame, bbox);
+}
+
+export function applyPreviewDrag(
+  bbox: Bbox,
+  kind: PreviewDragKind,
+  handle: string,
+  dx: number,
+  dy: number,
+  limits: OverlayFrame,
+): Bbox {
+  return rawApplyPreviewDrag(bbox, kind, handle, dx, dy, limits);
+}
 
 export function highlightBounds(bbox: Bbox): OverlayFrame {
-  return {
-    x: bbox[0] - HIGHLIGHT_PAD,
-    y: bbox[1] - HIGHLIGHT_PAD,
-    width: bbox[2] - bbox[0] + 2 * HIGHLIGHT_PAD,
-    height: bbox[3] - bbox[1] + 2 * HIGHLIGHT_PAD,
-  };
+  return rawPreviewBounds(bbox);
 }
 
 export function highlightShape(bbox: Bbox): OverlayFrame[] {

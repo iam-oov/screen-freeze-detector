@@ -21,6 +21,12 @@ const {
 } = require('./constants.js');
 const { createPointer } = require('./pointer.js');
 const {
+  previewBounds,
+  previewShape,
+  unionDisplayBounds,
+  applyPreviewDrag,
+} = require('./preview-geometry.js');
+const {
   app,
   BrowserWindow,
   ipcMain,
@@ -149,6 +155,7 @@ function createWindow() {
   ipcMain.once('ready-to-close', finishClose);
   mainWin.on('closed', () => {
     clearHighlights();
+    clearPreviews();
     hideDisplayMarkers();
   });
 }
@@ -566,6 +573,183 @@ ipcMain.handle('set-zone-highlights', (_e, { frozen, zones }) => {
     highlights.set(key, entry);
     entry.state = { name: zone.name, bbox: zone.bbox, zones };
     sendHighlight(entry);
+  }
+});
+
+const PREVIEW_SETTLE_MS = 150;
+const previews = new Map();
+let activePreviewDrag = null;
+
+function framesEqual(a, b) {
+  return Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
+function bboxesEqual(a, b) {
+  return Boolean(a && b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]);
+}
+
+function sendPreview(entry, frame) {
+  if (!entry.ready || !entry.state || entry.win.isDestroyed()) return;
+  const b = frame || entry.win.getContentBounds();
+  const resolved = { x: b.x, y: b.y, width: b.width, height: b.height };
+  entry.lastFrame = resolved;
+  entry.win.webContents.send('preview-init', {
+    ...entry.state,
+    frame: resolved,
+  });
+}
+
+function applyPreviewBounds(entry) {
+  if (entry.win.isDestroyed() || !entry.state) return;
+  entry.win.setBounds(previewBounds(entry.state.bbox));
+  const b = entry.win.getContentBounds();
+  const frame = { x: b.x, y: b.y, width: b.width, height: b.height };
+  entry.win.setShape(previewShape(frame, entry.state.bbox));
+  sendPreview(entry, frame);
+}
+
+function createPreview(item) {
+  const bounds = previewBounds(item.bbox);
+  const win = new BrowserWindow({
+    ...bounds,
+    minWidth: 1,
+    minHeight: 1,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    focusable: false,
+    resizable: true,
+    movable: true,
+    hasShadow: false,
+    skipTaskbar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setShape(previewShape(win.getContentBounds(), item.bbox));
+  const entry = { win, ready: false, state: null, lastFrame: null };
+  const syncMovedFrame = () => {
+    if (!entry.ready || !entry.state || win.isDestroyed()) return;
+    const b = win.getContentBounds();
+    const frame = { x: b.x, y: b.y, width: b.width, height: b.height };
+    if (framesEqual(frame, entry.lastFrame)) return;
+    win.setShape(previewShape(frame, entry.state.bbox));
+    sendPreview(entry, frame);
+  };
+  win.on('move', syncMovedFrame);
+  win.on('resize', syncMovedFrame);
+  win.on('closed', () => {
+    if (activePreviewDrag && activePreviewDrag.id === item.id) activePreviewDrag = null;
+    if (previews.get(item.id) === entry) previews.delete(item.id);
+  });
+  win.loadFile(path.join(__dirname, 'preview.html'));
+  win.webContents.once('did-finish-load', () => {
+    setTimeout(() => {
+      if (win.isDestroyed() || !entry.state) return;
+      entry.ready = true;
+      const b = win.getContentBounds();
+      const frame = { x: b.x, y: b.y, width: b.width, height: b.height };
+      win.setShape(previewShape(frame, entry.state.bbox));
+      sendPreview(entry, frame);
+    }, PREVIEW_SETTLE_MS);
+  });
+  return entry;
+}
+
+function clearPreviews() {
+  activePreviewDrag = null;
+  for (const entry of previews.values()) {
+    if (!entry.win.isDestroyed()) entry.win.destroy();
+  }
+  previews.clear();
+}
+
+ipcMain.handle('set-zone-previews', (_e, { items, zones }) => {
+  const wanted = new Map(items.map((item) => [item.id, item]));
+  for (const [id, entry] of previews) {
+    if (wanted.has(id)) continue;
+    if (activePreviewDrag && activePreviewDrag.id === id) activePreviewDrag = null;
+    if (!entry.win.isDestroyed()) entry.win.destroy();
+    previews.delete(id);
+  }
+  for (const [id, item] of wanted) {
+    const existing = previews.get(id);
+    const entry = existing ?? createPreview(item);
+    previews.set(id, entry);
+    const draggingThis = activePreviewDrag && activePreviewDrag.id === id;
+    const prevBbox = entry.state ? entry.state.bbox : null;
+    const bbox = draggingThis ? entry.state.bbox : item.bbox;
+    entry.state = {
+      id: item.id,
+      zoneName: item.zoneName,
+      target: item.target,
+      label: item.label,
+      bbox,
+      dashed: item.dashed,
+      zones,
+    };
+    if (existing && !draggingThis && !bboxesEqual(prevBbox, bbox)) {
+      applyPreviewBounds(entry);
+    } else {
+      sendPreview(entry);
+    }
+  }
+});
+
+function stepPreviewDrag(id) {
+  if (!activePreviewDrag || activePreviewDrag.id !== id) return null;
+  const entry = previews.get(id);
+  if (!entry || entry.win.isDestroyed() || !entry.state) {
+    activePreviewDrag = null;
+    return null;
+  }
+  const cursor = screen.getCursorScreenPoint();
+  const nextBbox = applyPreviewDrag(
+    activePreviewDrag.startBbox,
+    activePreviewDrag.kind,
+    activePreviewDrag.handle,
+    cursor.x - activePreviewDrag.startCursor.x,
+    cursor.y - activePreviewDrag.startCursor.y,
+    activePreviewDrag.limits,
+  );
+  if (!bboxesEqual(nextBbox, activePreviewDrag.currentBbox)) {
+    activePreviewDrag.currentBbox = nextBbox;
+    entry.state.bbox = nextBbox;
+    applyPreviewBounds(entry);
+  }
+  return entry;
+}
+
+ipcMain.on('preview-drag-start', (_e, { id, kind, handle }) => {
+  const entry = previews.get(id);
+  if (!entry || entry.win.isDestroyed() || !entry.state) return;
+  activePreviewDrag = {
+    id,
+    kind,
+    handle: handle || '',
+    startCursor: screen.getCursorScreenPoint(),
+    startBbox: [...entry.state.bbox],
+    currentBbox: [...entry.state.bbox],
+    limits: unionDisplayBounds(screen.getAllDisplays().map((d) => d.bounds)),
+  };
+});
+
+ipcMain.on('preview-drag-move', (_e, { id }) => {
+  stepPreviewDrag(id);
+});
+
+ipcMain.on('preview-drag-end', (_e, { id }) => {
+  const drag = activePreviewDrag;
+  if (!drag || drag.id !== id) return;
+  const entry = stepPreviewDrag(id);
+  const finalBbox = drag.currentBbox;
+  const changed = !bboxesEqual(drag.startBbox, finalBbox);
+  activePreviewDrag = null;
+  if (changed && entry && entry.state && mainWin && !mainWin.isDestroyed()) {
+    mainWin.webContents.send('preview-bbox-changed', {
+      zoneName: entry.state.zoneName,
+      target: entry.state.target,
+      bbox: finalBbox,
+    });
   }
 });
 

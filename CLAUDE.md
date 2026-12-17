@@ -28,7 +28,7 @@ The app lives entirely in `electron/`.
   Chromium of Electron 31 hit a fatal glibc 2.43 assertion when capturing certain monitors
   through the Wayland portal.
 - **esbuild** bundles the renderer entry points (`src/capture-spike.ts`, `src/overlay.ts`,
-  `src/highlight.ts`) to IIFE `.js` files next to the HTML. There is **no `tsc`**: types are
+  `src/highlight.ts`, `src/preview.ts`) to IIFE `.js` files next to the HTML. There is **no `tsc`**: types are
   stripped, never checked, so a type error fails neither the build nor the tests.
 - `@nut-tree-fork/nut-js` for OS-level synthetic input (click, keys), owned by the main
   process. Chromium's `sendInputEvent` only reaches our own windows.
@@ -60,7 +60,7 @@ runs, not at install.
 ## Key files (all under `electron/` unless noted)
 
 - `main.js`: main process. Window, tray, global hotkey, every IPC handler, synthetic
-  input, the overlay / highlight / marker / probe windows, the self-update install, and the
+  input, the overlay / highlight / preview / marker / probe windows, the self-update install, and the
   config files.
 - `preload.js`: `contextBridge` exposing the `window.spike` API to every renderer.
 - `pointer.js`: moves the OS pointer for synthetic input (see "Synthetic input").
@@ -68,6 +68,9 @@ runs, not at install.
   renderer **and the composition root**.
 - `overlay.html` + `src/overlay.ts`: the transparent zone editor, one window per display.
 - `highlight.html` + `src/highlight.ts`: the blinking frame around a frozen zone.
+- `preview.html` + `src/preview.ts` + `preview-geometry.js`: the interactive yellow floating
+  frame toggled from a row's eye icon, allowing live resize and move of detection and capture
+  zones while keeping the interior click-through.
 - `probe.html`: a tiny window that tells whether the real pointer reached a point.
 - `src/domain.ts`: pure domain (see Architecture).
 - `src/capture.ts`: `ScreenCapturer` and the pure geometry helpers.
@@ -146,7 +149,7 @@ SOLID. A pure domain with adapters injected by the renderer composition root.
 ### Zone selection
 
 - **One transparent overlay window per display, no screenshot.** Zones are drawn over the
-  live desktop, so selecting zones, showing them and setting a Telegram capture area need
+  live desktop, so selecting zones and setting a Telegram capture area need
   no capture and raise no dialog. mutter clamps a single window to one monitor, hence one
   window per display. On Linux each is `fullscreen: true`, because a display-sized
   transparent window is shrunk to the work area and leaves the top bar uncovered.
@@ -185,6 +188,14 @@ SOLID. A pure domain with adapters injected by the renderer composition root.
     hides GNOME's top bar and holds back notifications.
 - A side with no room (screen edge, or a neighbour closer than twice the guard) is not
   drawn. Highlights are cleared on Stop and while a selection overlay is open.
+- **Per-row live zone preview and quick edit.** Each row's eye button toggles floating yellow
+  frames (`set-zone-previews`) without hiding the main window or blocking the desktop: a solid
+  yellow frame for the detection zone and, when Telegram is on with a custom capture area, a
+  dashed yellow frame (`Z1 cap`) for the capture zone. Borders and corner handles resize the
+  zone and dragging the tag moves it, auto-saving on release. Each preview window keeps a
+  click-through hole (`win.setShape`, `previewShape`), punches `highlightHoles` over active
+  watched zones while monitoring runs, and temporarily replaces the blinking red highlight for
+  that same zone while active.
 
 ### Synthetic input
 

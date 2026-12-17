@@ -69,6 +69,23 @@ export function zoneTag(code: string, label: string): string {
   return label ? `${code.toUpperCase()} ${label}` : code.toUpperCase();
 }
 
+export function captureTag(code: string): string {
+  return `${code.toUpperCase()} cap`;
+}
+
+export function shouldShowCapturePreview(telegramEnabled: boolean, photoBbox: unknown): boolean {
+  return telegramEnabled && photoBbox !== null;
+}
+
+export function shouldShowFrozenHighlight(
+  enabled: boolean,
+  isFrozen: boolean,
+  captureFailed: boolean,
+  previewOpen: boolean,
+): boolean {
+  return enabled && isFrozen && !captureFailed && !previewOpen;
+}
+
 function seconds(ms: number): string {
   return `${Number((ms / 1000).toFixed(1))} s`;
 }

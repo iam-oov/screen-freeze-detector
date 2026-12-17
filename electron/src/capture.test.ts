@@ -18,9 +18,13 @@ import {
   highlightBounds,
   highlightHoles,
   highlightShape,
+  previewBounds,
+  previewShape,
+  applyPreviewDrag,
   monitorNumber,
   HIGHLIGHT_PAD,
   HIGHLIGHT_GUARD,
+  PREVIEW_MIN_SIZE,
   type DisplayMarker,
   type Rgb,
   type DisplayInfo,
@@ -422,4 +426,42 @@ test("monitorNumber: monitors are numbered left to right, whatever order they ar
 
 test("monitorNumber: a zone on a display that is not connected has no monitor", () => {
   assert.equal(monitorNumber([4000, 100, 4300, 300], [display(0, 0, 1920, 1080)]), null);
+});
+
+test("previewShape: matches highlightShape when the window sits at previewBounds", () => {
+  const zone: [number, number, number, number] = [100, 200, 400, 400];
+  assert.deepEqual(previewShape(previewBounds(zone), zone), highlightShape(zone));
+});
+
+// When the WM nudges a window away from y=0, the click-through hole must still
+// track the zone itself so clicks inside the zone never hit the preview frame.
+test("previewShape: keeps the hole over the zone when the WM nudged the window", () => {
+  const zone: [number, number, number, number] = [100, 0, 400, 200];
+  const nudged = { x: 100 - HIGHLIGHT_PAD, y: 0, width: 300 + 2 * HIGHLIGHT_PAD, height: 200 + 2 * HIGHLIGHT_PAD };
+  const bands = previewShape(nudged, zone);
+  const covered = (x: number, y: number): boolean =>
+    bands.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+  const local = (x: number, y: number): [number, number] => [x - nudged.x, y - nudged.y];
+  assert.equal(covered(...local(250, 0)), false);
+  assert.equal(covered(...local(250, 199)), false);
+  assert.equal(covered(...local(250, 200 + HIGHLIGHT_GUARD - 1)), false);
+  assert.equal(covered(...local(250, 200 + HIGHLIGHT_GUARD)), true);
+  assert.equal(covered(...local(100 - HIGHLIGHT_GUARD - 1, 100)), true);
+  assert.equal(covered(...local(400 + HIGHLIGHT_GUARD, 100)), true);
+});
+
+test("applyPreviewDrag: move shifts the zone while keeping its size and clamping inside displays", () => {
+  const limits = { x: 0, y: 0, width: 1920, height: 1080 };
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "move", "", 50, -30, limits), [150, 170, 450, 320]);
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "move", "", -500, -500, limits), [0, 0, 300, 150]);
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "move", "", 2000, 2000, limits), [1620, 930, 1920, 1080]);
+});
+
+test("applyPreviewDrag: resize adjusts the dragged edges and enforces minimum size and bounds", () => {
+  const limits = { x: 0, y: 0, width: 1920, height: 1080 };
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "resize", "se", 40, 25, limits), [100, 200, 440, 375]);
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "resize", "nw", -20, -10, limits), [80, 190, 400, 350]);
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "resize", "w", 500, 0, limits), [400 - PREVIEW_MIN_SIZE, 200, 400, 350]);
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "resize", "n", 0, 500, limits), [100, 350 - PREVIEW_MIN_SIZE, 400, 350]);
+  assert.deepEqual(applyPreviewDrag([100, 200, 400, 350], "resize", "e", 3000, 0, limits), [100, 200, 1920, 350]);
 });

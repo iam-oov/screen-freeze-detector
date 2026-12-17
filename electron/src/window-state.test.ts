@@ -7,6 +7,9 @@ import {
   configStartsCollapsed,
   runBadgeText,
   zoneTag,
+  captureTag,
+  shouldShowCapturePreview,
+  shouldShowFrozenHighlight,
   isLive,
   REMOTE_TYPING_REQUEST,
   rowKind,
@@ -81,6 +84,21 @@ test('a zone name is trimmed, single-spaced and kept short', () => {
 test('the on-screen tag shows the code in capitals and the name as typed', () => {
   assert.equal(zoneTag('z3', ''), 'Z3');
   assert.equal(zoneTag('z3', 'api'), 'Z3 api');
+  assert.equal(captureTag('z3'), 'Z3 cap');
+});
+
+test('the capture preview appears only when Telegram is on and a custom capture area exists', () => {
+  assert.equal(shouldShowCapturePreview(true, [10, 20, 30, 40]), true);
+  assert.equal(shouldShowCapturePreview(true, null), false);
+  assert.equal(shouldShowCapturePreview(false, [10, 20, 30, 40]), false);
+});
+
+test('the yellow preview temporarily suppresses the blinking red highlight for that same zone', () => {
+  assert.equal(shouldShowFrozenHighlight(true, true, false, false), true);
+  assert.equal(shouldShowFrozenHighlight(true, true, false, true), false);
+  assert.equal(shouldShowFrozenHighlight(false, true, false, false), false);
+  assert.equal(shouldShowFrozenHighlight(true, false, false, false), false);
+  assert.equal(shouldShowFrozenHighlight(true, true, true, false), false);
 });
 
 test('only live states carry a similarity value', () => {

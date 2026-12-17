@@ -10,7 +10,7 @@
   "scripts": {
     "start": "pnpm build:renderer && electron . --no-sandbox --ozone-platform=x11",
     "test": "node --test \"src/**/*.test.ts\"",
-    "build:renderer": "esbuild src/capture-spike.ts src/overlay.ts src/highlight.ts --bundle --format=iife --outdir=.",
+    "build:renderer": "esbuild src/capture-spike.ts src/overlay.ts src/highlight.ts src/preview.ts --bundle --format=iife --outdir=.",
     "pack": "pnpm build:renderer && electron-builder --mac --dir",
     "dist": "pnpm build:renderer && electron-builder --mac",
     "dist:linux": "pnpm build:renderer && electron-builder --linux deb -c.extraMetadata.version=$(cat ../VERSION)"
